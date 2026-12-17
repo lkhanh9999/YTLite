@@ -221,8 +221,17 @@ jobs:
       - name: Build DontEatMyContent
         if: ${{ inputs.enable_demc }}
         run: |
-          cd DontEatMyContent && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../demc.deb
+          cd DontEatMyContent
+          if ! make clean package DEBUG=0 FINALPACKAGE=1 ADDITIONAL_CFLAGS="-fcommon"; then
+            echo "Đang tải bản .deb DontEatMyContent chính thức..."
+            deb_url=$(curl -fsSL https://api.github.com/repos/therealFoxster/DontEatMyContent/releases/latest | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
+            if [ -z "$deb_url" ]; then
+              deb_url=$(curl -fsSL https://api.github.com/repos/therealFoxster/DontEatMyContent/releases/latest | grep -oE 'https://[^"]+\.deb' | head -n 1)
+            fi
+            wget "$deb_url" --no-verbose -O ../demc.deb
+          else
+            mv packages/*.deb ../demc.deb
+          fi
 
       - name: Build ViSub
         if: ${{ inputs.enable_visub }}
