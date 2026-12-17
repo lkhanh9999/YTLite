@@ -6,6 +6,7 @@
 static const NSInteger ViSubSection = 8742;
 static const NSInteger ViSubOverlayTag = 87421;
 static NSString *const kViSubControlsNotification = @"ViSubControlsVisibilityChangedNotification";
+static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
 
 #pragma mark - Forward Declarations (Khớp YouTube iOS runtime)
 
@@ -29,7 +30,13 @@ static NSString *const kViSubControlsNotification = @"ViSubControlsVisibilityCha
 - (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2;
 - (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time;
 - (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time;
+- (void)play;
 - (void)pause;
+@end
+
+@interface YTMainAppVideoPlayerOverlayViewController : UIViewController
+- (void)didPressPause:(id)arg1;
+- (void)didPressPlay:(id)arg1;
 @end
 
 @interface YTMainAppControlsOverlayView : UIView
@@ -127,6 +134,23 @@ static void ViSubInitDefaults(void) {
         kPrefDubRate: @(1.15),
         kPrefMuteOriginal: @YES,
     }];
+}
+
+static void ViSubClearCorruptCommentReplyBlobStore(void) {
+    @try {
+        NSString *appSupport = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+        if (!appSupport.length) return;
+        NSString *blobDir = [appSupport stringByAppendingPathComponent:@"com.youtube.AppScoped.BlobStore"];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        for (NSString *fname in @[@"[coldConfigGroup]data", @"[coldConfigGroup]hash"]) {
+            NSString *fullPath = [blobDir stringByAppendingPathComponent:fname];
+            if ([fm fileExistsAtPath:fullPath]) {
+                [fm removeItemAtPath:fullPath error:nil];
+            }
+        }
+    } @catch (NSException *e) {
+        // Bỏ qua nếu không truy cập được
+    }
 }
 
 static BOOL ViSubBool(NSString *key) {
@@ -500,6 +524,8 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 - (void)refreshAppearance;
 @end
 
+static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
+
 @implementation ViSubOverlayView
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -726,6 +752,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, strong) NSMutableArray<NSString *> *pendingAudioChunks;
 @property (nonatomic, assign) double activeSpeakRate;
 @property (nonatomic, assign) BOOL didMuteOriginal;
+@property (nonatomic, assign) BOOL userPausedVideo;
 
 @property (nonatomic, weak) YTPlayerViewController *activePlayerVC;
 @property (nonatomic, weak) ViSubOverlayView *overlayView;
@@ -739,6 +766,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
 - (void)onSeek;
 - (void)stopDubbing;
+- (void)setDubbingEnabledFromPlayerControl:(BOOL)enabled;
 - (void)handleLiveCaptionView:(UIView *)captionView;
 - (void)speakText:(NSString *)text duration:(NSTimeInterval)duration;
 - (void)setOriginalAudioDucking:(BOOL)duck;
@@ -778,7 +806,9 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     if (![playerVC.view respondsToSelector:@selector(overlayView)]) return NO;
     UIView *ov = [(YTPlayerView *)playerVC.view overlayView];
     Class watchOverlayClass = %c(YTMainAppVideoPlayerOverlayView);
-    return (watchOverlayClass && ov && [ov isKindOfClass:watchOverlayClass]);
+    BOOL isWatch = (watchOverlayClass && ov && [ov isKindOfClass:watchOverlayClass]);
+    objc_setAssociatedObject(playerVC, kViSubIsWatchKey, @(isWatch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isWatch;
 }
 
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
@@ -834,6 +864,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         ]];
     }
     self.overlayView = existing;
+    gActiveViSubOverlay = existing;
     [existing refreshAppearance];
 }
 
@@ -861,11 +892,28 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     self.lastSpokenCueIdx = -1;
     self.lastVideoTime = -1;
     self.lastLiveEnText = nil;
+    self.userPausedVideo = NO;
     [self stopDubbing];
     [self.overlayView updateWithVi:@"" en:@""];
 
     if (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) {
         [self loadSubtitlesForPlayerVC:playerVC];
+    }
+}
+
+- (void)setDubbingEnabledFromPlayerControl:(BOOL)enabled {
+    ViSubSetBool(enabled, kPrefDubEnabled);
+    [self.overlayView refreshAppearance];
+    if (!enabled) {
+        [self stopDubbing];
+    } else {
+        self.lastSpokenCueIdx = -1;
+        if (!self.currentCues.count && self.activePlayerVC) {
+            self.trackFetchAttempts = 0;
+            [self loadSubtitlesForPlayerVC:self.activePlayerVC];
+        } else if (self.currentCues.count > 0) {
+            [self onVideoTimeChanged:MAX(0.0, self.lastVideoTime)];
+        }
     }
 }
 
@@ -1331,9 +1379,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 %hook YTPlayerView
 
+// Kiểm tra O(1) qua con trỏ tĩnh -> không duyệt view cây trên Shorts hay khi vuốt chuyển clip
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *viSub = [self viewWithTag:ViSubOverlayTag];
-    if (viSub && !viSub.hidden && viSub.alpha > 0.01) {
+    ViSubOverlayView *viSub = gActiveViSubOverlay;
+    if (viSub && viSub.superview == self && !viSub.hidden && viSub.alpha > 0.01) {
         CGPoint subPoint = [viSub convertPoint:point fromView:self];
         UIView *hit = [viSub hitTest:subPoint withEvent:event];
         if (hit) return hit;
@@ -1354,6 +1403,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
+    // Bỏ qua ngay trên Shorts & player phụ -> không tốn CPU hay dispatch_async khi vuốt Shorts
+    NSNumber *isWatch = objc_getAssociatedObject(self, kViSubIsWatchKey);
+    if (isWatch && !isWatch.boolValue) return;
+
     NSTimeInterval t = time ? time.time : 0.0;
     dispatch_async(dispatch_get_main_queue(), ^{
         [[ViSubManager shared] attachToPlayerVC:self];
@@ -1363,6 +1416,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
+    NSNumber *isWatch = objc_getAssociatedObject(self, kViSubIsWatchKey);
+    if (isWatch && !isWatch.boolValue) return;
+
     NSTimeInterval t = time ? time.time : 0.0;
     dispatch_async(dispatch_get_main_queue(), ^{
         [[ViSubManager shared] attachToPlayerVC:self];
@@ -1372,10 +1428,45 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)pause {
     %orig;
+    NSNumber *isWatch = objc_getAssociatedObject(self, kViSubIsWatchKey);
+    if (!isWatch || !isWatch.boolValue) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([[ViSubManager shared] isMainWatchPlayerVC:self]) {
-            [[ViSubManager shared] stopDubbing];
+        if ([[ViSubManager shared] isMainWatchPlayerVC:self] && [ViSubManager shared].activePlayerVC == self) {
+            [ViSubManager shared].userPausedVideo = YES;
+            [[ViSubManager shared] setDubbingEnabledFromPlayerControl:NO];
         }
+    });
+}
+
+- (void)play {
+    %orig;
+    NSNumber *isWatch = objc_getAssociatedObject(self, kViSubIsWatchKey);
+    if (!isWatch || !isWatch.boolValue) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([[ViSubManager shared] isMainWatchPlayerVC:self] && [ViSubManager shared].activePlayerVC == self && [ViSubManager shared].userPausedVideo) {
+            [ViSubManager shared].userPausedVideo = NO;
+            [[ViSubManager shared] setDubbingEnabledFromPlayerControl:YES];
+        }
+    });
+}
+
+%end
+
+%hook YTMainAppVideoPlayerOverlayViewController
+
+- (void)didPressPause:(id)arg1 {
+    %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [ViSubManager shared].userPausedVideo = YES;
+        [[ViSubManager shared] setDubbingEnabledFromPlayerControl:NO];
+    });
+}
+
+- (void)didPressPlay:(id)arg1 {
+    %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [ViSubManager shared].userPausedVideo = NO;
+        [[ViSubManager shared] setDubbingEnabledFromPlayerControl:YES];
     });
 }
 
@@ -1394,6 +1485,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    if (!ViSubBool(kPrefSubEnabled) && !ViSubBool(kPrefDubEnabled)) return;
     UIView *cv = [self respondsToSelector:@selector(captionView)] ? [self captionView] : self.view;
     dispatch_async(dispatch_get_main_queue(), ^{
         [[ViSubManager shared] handleLiveCaptionView:cv];
@@ -1544,5 +1636,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 %end
 
 %ctor {
+    ViSubClearCorruptCommentReplyBlobStore();
     ViSubInitDefaults();
 }
