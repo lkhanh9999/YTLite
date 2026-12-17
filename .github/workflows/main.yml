@@ -1,296 +1,161 @@
-name: Build Tweaks (Helper)
+name: Create YouTube Plus app
 
 on:
-  workflow_call:
+  workflow_dispatch:
     inputs:
+      enable_visub:
+        description: "Integrate ViSub (Phụ đề & Lồng tiếng Tiếng Việt)"
+        type: boolean
+        required: true
+        default: true
+
       enable_youpip:
+        description: "Integrate YouPiP"
         type: boolean
         required: true
         default: false
 
       enable_ytuhd:
+        description: "Integrate YTUHD"
         type: boolean
         required: true
         default: false
 
       enable_yq:
+        description: "Integrate YouQuality"
         type: boolean
         required: true
         default: false
 
       enable_ryd:
+        description: "Integrate Return YouTube Dislikes"
         type: boolean
         required: true
         default: false
 
       enable_ytabc:
+        description: "Integrate YTABConfig"
         type: boolean
         required: true
         default: false
 
       enable_demc:
+        description: "Integrate DontEatMyContent"
         type: boolean
         required: true
         default: false
 
-      enable_visub:
-        type: boolean
+      ipa_url:
+        description: "URL to the decrypted IPA file"
+        default: ""
         required: true
-        default: false
-
-      enable_ytplaybackfix:
-        type: boolean
-        required: true
-        default: false
+        type: string
 
       tweak_version:
+        description: "The version of the tweak to use (5.2b4 là bản miễn phí không DRM)"
+        default: "5.2b4"
+        required: true
         type: string
-        required: false
-        default: ""
 
-      tweak_url:
+      display_name:
+        description: "App Name (Optional)"
+        default: "YouTube"
+        required: true
+        type: string
+
+      bundle_id:
+        description: "BundleID (Optional)"
+        default: "com.google.ios.youtube"
+        required: true
+        type: string
+
+      info_note:
+        description: "TIP: Learn more about integrations in the README via the link below"
+        default: "https://github.com/dayanch96/YTLite#tweak-integration-details"
         type: string
         required: false
-        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-tweaks:
-    name: Build Tweaks
+    uses: ./.github/workflows/_build_tweaks.yml
+    with:
+      enable_visub: ${{ inputs.enable_visub }}
+      enable_youpip: ${{ inputs.enable_youpip }}
+      enable_ytuhd: ${{ inputs.enable_ytuhd }}
+      enable_yq: ${{ inputs.enable_yq }}
+      enable_ryd: ${{ inputs.enable_ryd }}
+      enable_ytabc: ${{ inputs.enable_ytabc }}
+      enable_demc: ${{ inputs.enable_demc }}
+      tweak_version: ${{ inputs.tweak_version }}
+
+  package:
+    name: Package IPA
     runs-on: ubuntu-24.04
+    needs: build-tweaks
+    permissions:
+      contents: write
 
     steps:
-      - name: Install Dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            build-essential dpkg fakeroot git curl wget perl \
-            xz-utils libio-compress-perl libio-compress-lzma-perl \
-            libtinfo6 libplist-2.0-4 libplist-utils file
-
-      - name: Set THEOS environment variable
-        run: |
-          echo "THEOS=${{ github.workspace }}/theos" >> $GITHUB_ENV
-          echo "${{ github.workspace }}/theos/toolchain/linux/iphone/bin" >> $GITHUB_PATH
-
-      - name: Cache Theos (Linux)
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix }}
-        id: theos
-        uses: actions/cache@v5
-        env:
-          cache-name: theos_linux24_cache_v1
-        with:
-          path: theos/
-          key: ${{ env.cache-name }}
-          restore-keys: ${{ env.cache-name }}
-
-      - name: Setup Theos & Linux iOS Toolchain
-        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix) && steps.theos.outputs.cache-hit != 'true' }}
-        run: |
-          git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
-          mkdir -p "$THEOS/toolchain"
-          ARCH=$(uname -m)
-          curl -fsSL "https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-${ARCH}.tar.xz" | tar -xJf - -C "$THEOS/toolchain/"
-          if [ ! -x "$THEOS/toolchain/linux/iphone/bin/clang" ]; then
-            echo "::error::Không tải được Linux iOS Toolchain."
-            exit 1
-          fi
-
-      - name: Download iOS SDK
-        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix) && steps.theos.outputs.cache-hit != 'true' }}
-        run: |
-          git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/theos/sdks/
-          cd sdks
-          git sparse-checkout set --no-cone iPhoneOS16.5.sdk
-          git checkout
-          mkdir -p "$THEOS/sdks"
-          mv *.sdk "$THEOS/sdks/"
-
-      - name: Download YouTube Plus (by version)
-        if: ${{ inputs.tweak_version != '' }}
-        run: |
-          tag="${{ inputs.tweak_version }}"
-          api_json=$(curl -fsSL "https://api.github.com/repos/dayanch96/YTLite/releases/tags/v${tag}" || true)
-          deb_url=$(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
-          if [ -z "$deb_url" ]; then
-            deb_url=$(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | head -n 1 || true)
-          fi
-          if [ -z "$deb_url" ]; then
-            deb_url="https://github.com/dayanch96/YTLite/releases/download/v${tag}/com.dvntm.ytlite_${tag}_iphoneos-arm.deb"
-          fi
-          echo "Downloading ytplus from: $deb_url"
-          wget "$deb_url" --no-verbose -O ytplus.deb
-          file_type=$(file --mime-type -b ytplus.deb)
-          if [[ "$file_type" != "application/vnd.debian.binary-package" ]]; then
-            echo "::error::Không tải được file .deb hợp lệ cho phiên bản v${tag}. Detected: $file_type"
-            exit 1
-          fi
-
-      - name: Download YouTube Plus (by URL)
-        if: ${{ inputs.tweak_url != '' }}
-        run: |
-          wget "${{ inputs.tweak_url }}" --no-verbose -O ytplus.deb
-          file_type=$(file --mime-type -b ytplus.deb)
-          if [[ "$file_type" != "application/vnd.debian.binary-package" ]]; then
-            echo "::error::Validation failed: The file is not a valid DEB file. Detected type: $file_type."
-            exit 1
-          fi
-
-      - name: Clone YouTubeHeader
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_ytplaybackfix }}
-        run: |
-          if [ -d "$THEOS/include/YouTubeHeader" ]; then
-            cd $THEOS/include/YouTubeHeader && git pull
-          else
-            cd $THEOS/include && git clone --quiet --depth=1 https://github.com/PoomSmart/YouTubeHeader.git
-          fi
-          if [ "${{ inputs.enable_demc }}" = "true" ]; then
-            rm -rf "$THEOS/include/YTHeaders"
-            cp -r "$THEOS/include/YouTubeHeader" "$THEOS/include/YTHeaders"
-          fi
-
-      - name: Clone PSHeader
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_ytplaybackfix }}
-        run: |
-          if [ -d "$THEOS/include/PSHeader" ]; then
-            cd $THEOS/include/PSHeader && git pull
-          else
-            cd $THEOS/include && git clone --quiet --depth=1 https://github.com/PoomSmart/PSHeader.git
-          fi
-
-      - name: Clone YouPiP
-        if: ${{ inputs.enable_youpip }}
-        run: git clone --quiet --depth=1 https://github.com/PoomSmart/YouPiP.git
-
-      - name: Clone YTUHD
-        if: ${{ inputs.enable_ytuhd }}
-        run: git clone --quiet --depth=1 https://github.com/Tonwalter888/YTUHD.git
-
-      - name: Clone Return-YouTube-Dislikes
-        if: ${{ inputs.enable_ryd }}
-        run: git clone --quiet --depth=1 https://github.com/PoomSmart/Return-YouTube-Dislikes.git
-
-      - name: Clone YTABConfig
-        if: ${{ inputs.enable_ytabc }}
-        run: git clone --quiet --depth=1 https://github.com/PoomSmart/YTABConfig.git
-
-      - name: Clone YouGroupSettings
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_demc || inputs.enable_ytplaybackfix }}
-        run: git clone --quiet --depth=1 https://github.com/PoomSmart/YouGroupSettings.git
-
-      - name: Clone YouQuality
-        if: ${{ inputs.enable_yq }}
-        run: git clone --quiet --depth=1 https://github.com/PoomSmart/YouQuality.git
-
-      - name: Clone YTVideoOverlay
-        if: ${{ inputs.enable_yq || inputs.enable_youpip || inputs.enable_ytuhd }}
-        run: git clone --quiet --depth=1 https://github.com/PoomSmart/YTVideoOverlay.git
-
-      - name: Clone DontEatMyContent
-        if: ${{ inputs.enable_demc }}
-        run: git clone --quiet --depth=1 https://github.com/therealFoxster/DontEatMyContent.git
-
-      - name: Clone YTPlaybackFix
-        if: ${{ inputs.enable_ytplaybackfix }}
-        run: git clone --quiet --depth=1 -b main https://github.com/Mark02-2012/YTPlaybackFix.git
-
-      - name: Checkout repository for ViSub
-        if: ${{ inputs.enable_visub }}
-        uses: actions/checkout@v6
-        with:
-          path: repo-src
-
-      - name: Build YouPiP
-        if: ${{ inputs.enable_youpip }}
-        run: |
-          cd YouPiP && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../youpip.deb
-
-      - name: Build YTUHD
-        if: ${{ inputs.enable_ytuhd }}
-        run: |
-          cd YTUHD && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../ytuhd.deb
-
-      - name: Build Return-YouTube-Dislikes
-        if: ${{ inputs.enable_ryd }}
-        run: |
-          cd Return-YouTube-Dislikes && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../ryd.deb
-
-      - name: Build YTABConfig
-        if: ${{ inputs.enable_ytabc }}
-        run: |
-          cd YTABConfig && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../ytabc.deb
-
-      - name: Build YouGroupSettings
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_demc || inputs.enable_ytplaybackfix }}
-        run: |
-          cd YouGroupSettings && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../ygs.deb
-
-      - name: Build YouQuality
-        if: ${{ inputs.enable_yq }}
-        run: |
-          cd YouQuality && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../yq.deb
-
-      - name: Build YTVideoOverlay
-        if: ${{ inputs.enable_yq || inputs.enable_youpip || inputs.enable_ytuhd }}
-        run: |
-          cd YTVideoOverlay && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../ytvo.deb
-
-      - name: Build DontEatMyContent
-        if: ${{ inputs.enable_demc }}
-        run: |
-          cd DontEatMyContent
-          if ! make clean package DEBUG=0 FINALPACKAGE=1 ADDITIONAL_CFLAGS="-fcommon"; then
-            echo "Đang tải bản .deb DontEatMyContent chính thức..."
-            deb_url=$(curl -fsSL https://api.github.com/repos/therealFoxster/DontEatMyContent/releases/latest | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
-            if [ -z "$deb_url" ]; then
-              deb_url=$(curl -fsSL https://api.github.com/repos/therealFoxster/DontEatMyContent/releases/latest | grep -oE 'https://[^"]+\.deb' | head -n 1)
-            fi
-            wget "$deb_url" --no-verbose -O ../demc.deb
-          else
-            mv packages/*.deb ../demc.deb
-          fi
-
-      - name: Build YTPlaybackFix
-        if: ${{ inputs.enable_ytplaybackfix }}
-        run: |
-          cd YTPlaybackFix
-          if ! make clean package DEBUG=0 FINALPACKAGE=1; then
-            deb_url=$(curl -fsSL https://api.github.com/repos/Mark02-2012/YTPlaybackFix/releases/latest | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
-            if [ -n "$deb_url" ]; then
-              wget "$deb_url" --no-verbose -O ../ytplaybackfix.deb
-            fi
-          else
-            mv packages/*.deb ../ytplaybackfix.deb
-          fi
-
-      - name: Build ViSub
-        if: ${{ inputs.enable_visub }}
-        run: |
-          cd repo-src/Tweaks/ViSub && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb "$GITHUB_WORKSPACE/visub.deb"
-
-      - name: Clone Open in YouTube (Safari extension)
-        run: |
-          git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/BillyCurtis/OpenYouTubeSafariExtension
-          cd OpenYouTubeSafariExtension
-          git sparse-checkout set --no-cone OpenYouTubeSafariExtension.appex
-          git checkout
-          if ls -d *.appex >/dev/null 2>&1; then
-            mv *.appex ..
-          fi
-
-      - name: Upload built debs as artifacts
-        uses: actions/upload-artifact@v7
+      - name: Download built debs
+        uses: actions/download-artifact@v8
         with:
           name: built-debs
-          path: |
-            *.deb
-            *.appex
-          if-no-files-found: ignore
-          retention-days: 1
+          path: ${{ github.workspace }}
+
+      - name: Hide sensitive inputs
+        uses: levibostian/action-hide-sensitive-inputs@v1
+        with:
+          exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_visub,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,info_note,tweak_version
+
+      - name: Install Linux tools & cyan
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils tar unzip zip wget file python3-pip python3-venv pipx
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+          pipx inject cyan lief || true
+
+      - name: Download and validate IPA
+        run: |
+          url="${{ github.event.inputs.ipa_url }}"
+          if [[ "$url" == *"dropbox.com"* ]]; then
+            url="${url/dl=0/dl=1}"
+          fi
+          wget "$url" --no-verbose -O youtube.ipa
+          file_type=$(file --mime-type -b youtube.ipa)
+          if [[ "$file_type" != "application/x-ios-app" && "$file_type" != "application/zip" ]]; then
+            echo "::error::Validation failed: The downloaded file is not a valid IPA. Detected type: $file_type."
+            exit 1
+          fi
+
+      - name: Inject tweaks into IPA
+        run: |
+          tweaks="ytplus.deb"
+          for f in *.deb *.appex; do
+            [ -e "$f" ] && [ "$f" != "ytplus.deb" ] && tweaks="$tweaks $f"
+          done
+          echo "Tweaks: $tweaks"
+          cyan -i youtube.ipa -o YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa -uwef $tweaks -n "${{ github.event.inputs.display_name }}" -b ${{ github.event.inputs.bundle_id }}
+
+      - name: Upload IPA as artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: YouTubePlus-IPA
+          path: YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa
+          if-no-files-found: error
+
+      - name: Upload to GitHub Releases
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ytp-${{ github.run_number }}
+          name: YouTubePlus v${{ github.event.inputs.tweak_version }} (${{ github.run_number }})
+          files: YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa
+          draft: true
+
+      - name: Output Release URL
+        run: |
+          echo "::notice::Release available at: https://github.com/${{ github.repository }}/releases"
