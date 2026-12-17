@@ -103,8 +103,22 @@ jobs:
       - name: Download YouTube Plus (by version)
         if: ${{ inputs.tweak_version != '' }}
         run: |
-          deb_url="https://github.com/dayanch96/YTLite/releases/download/v${{ inputs.tweak_version }}/com.dvntm.ytlite_${{ inputs.tweak_version }}_iphoneos-arm.deb"
+          tag="${{ inputs.tweak_version }}"
+          api_json=$(curl -fsSL "https://api.github.com/repos/dayanch96/YTLite/releases/tags/v${tag}" || true)
+          deb_url=$(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
+          if [ -z "$deb_url" ]; then
+            deb_url=$(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | head -n 1 || true)
+          fi
+          if [ -z "$deb_url" ]; then
+            deb_url="https://github.com/dayanch96/YTLite/releases/download/v${tag}/com.dvntm.ytlite_${tag}_iphoneos-arm.deb"
+          fi
+          echo "Downloading ytplus from: $deb_url"
           wget "$deb_url" --no-verbose -O ytplus.deb
+          file_type=$(file --mime-type -b ytplus.deb)
+          if [[ "$file_type" != "application/vnd.debian.binary-package" ]]; then
+            echo "::error::Không tải được file .deb hợp lệ cho phiên bản v${tag}. Detected: $file_type"
+            exit 1
+          fi
 
       - name: Download YouTube Plus (by URL)
         if: ${{ inputs.tweak_url != '' }}
