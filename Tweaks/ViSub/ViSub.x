@@ -669,9 +669,11 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 }
 
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
-    if (![playerVC.view isKindOfClass:[YTPlayerView class]]) return;
-    YTPlayerView *pv = (YTPlayerView *)playerVC.view;
-    UIView *target = pv.overlayView ?: pv;
+    if (!playerVC.isViewLoaded || !playerVC.view) return;
+    UIView *target = [playerVC.view respondsToSelector:@selector(overlayView)]
+        ? [(YTPlayerView *)playerVC.view overlayView]
+        : playerVC.view;
+    if (!target) target = playerVC.view;
     if (!target) return;
 
     ViSubOverlayView *existing = (ViSubOverlayView *)[target viewWithTag:87421];
