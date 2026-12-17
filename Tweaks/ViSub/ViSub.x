@@ -225,9 +225,6 @@ static NSArray<ViSubCue *> *ViSubParseAndMergeJson3(NSData *data) {
         double durSec = ([dDurMs isKindOfClass:[NSNumber class]] && dDurMs.doubleValue > 0) ? (dDurMs.doubleValue / 1000.0) : 3.0;
 
         ViSubCue *prev = raw.lastObject;
-        if (prev && [prev.text isKindOfClass:[NSString class]]) {
-            // unused
-        }
         if (prev && [prev.enText isEqualToString:cleaned] && (startSec - prev.startSec) < 1.5) {
             prev.endSec = MAX(prev.endSec, startSec + durSec);
             continue;
@@ -244,7 +241,6 @@ static NSArray<ViSubCue *> *ViSubParseAndMergeJson3(NSData *data) {
         [raw addObject:cue];
     }
 
-    // Ghép câu ngắn thành câu hoàn chỉnh
     NSMutableArray<ViSubCue *> *merged = [NSMutableArray array];
     NSMutableString *accText = [NSMutableString string];
     double accStart = 0;
@@ -369,6 +365,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     }
 
     [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)response;
         if (error || !data.length) {
             if (completion) completion(nil);
             return;
@@ -447,7 +444,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         _customBottomOffset = -34.0;
         _customCenterXOffset = 0.0;
 
-        // Khung phụ đề ở đáy player
         _pillBox = [[UIView alloc] init];
         _pillBox.translatesAutoresizingMaskIntoConstraints = NO;
         _pillBox.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.74];
@@ -479,7 +475,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         [_pillBox addSubview:stack];
         [self addSubview:_pillBox];
 
-        // Thanh nút bật nhanh [VI] [🔊] ở góc trên bên phải
         _quickToolbar = [[UIView alloc] init];
         _quickToolbar.translatesAutoresizingMaskIntoConstraints = NO;
         _quickToolbar.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.72];
@@ -544,7 +539,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
-// Chỉ nhận chạm vào thanh nút nhanh và khung phụ đề, không cản thao tác video
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
     if (hit == self) return nil;
@@ -580,7 +574,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 - (void)refreshAppearance {
     BOOL subOn = ViSubBool(kPrefSubEnabled);
     BOOL dubOn = ViSubBool(kPrefDubEnabled);
-    NSInteger fontSize = MAX(13, ViSubInt(kPrefFontSize));
+    NSInteger fontSize = MAX((NSInteger)13, ViSubInt(kPrefFontSize));
 
     self.viLabel.font = [UIFont boldSystemFontOfSize:(CGFloat)fontSize];
     self.enLabel.font = [UIFont systemFontOfSize:MAX(11.0, (CGFloat)fontSize * 0.78)];
@@ -636,10 +630,17 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 
 + (instancetype)shared;
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC;
+- (void)loadSubtitlesForPlayerVC:(YTPlayerViewController *)playerVC;
+- (void)applyNativeCaptionVisibility;
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
 - (void)onSeek;
 - (void)stopDubbing;
 - (void)handleLiveCaptionView:(UIView *)captionView;
+- (void)speakText:(NSString *)text duration:(NSTimeInterval)duration;
+- (void)setOriginalAudioDucking:(BOOL)duck;
+- (void)speakNextIosChunkWithToken:(NSUInteger)token;
+- (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token;
+- (void)finishCurrentSpeechIfMatchingToken:(NSUInteger)token;
 @end
 
 @implementation ViSubManager
@@ -712,7 +713,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 - (void)applyNativeCaptionVisibility {
     if (!self.nativeCaptionView) return;
     BOOL hide = (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) && ViSubBool(kPrefHideNative);
-    // Giữ alpha = 0.01 để UIKit vẫn render chữ bên trong phục vụ live fallback
     self.nativeCaptionView.alpha = hide ? 0.01 : 1.0;
 }
 
@@ -801,6 +801,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     __weak typeof(self) weakSelf = self;
 
     [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)response;
         if (error || !data.length) return;
         NSArray<ViSubCue *> *cues = ViSubParseAndMergeJson3(data);
         if (!cues.count) return;
@@ -816,7 +817,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 
 - (void)translateCuesProgressively:(NSArray<ViSubCue *> *)cues videoID:(NSString *)vid token:(NSUInteger)token {
     const NSUInteger batchSize = 10;
-    NSInteger activeIdx = MAX(0, ViSubFindCueIndex(cues, MAX(0.0, self.lastVideoTime)));
+    NSInteger activeIdx = MAX((NSInteger)0, ViSubFindCueIndex(cues, MAX(0.0, self.lastVideoTime)));
     NSUInteger startBatch = (NSUInteger)activeIdx / batchSize;
 
     NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
@@ -1038,7 +1039,6 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
     AVSpeechSynthesisVoice *viVoice = [AVSpeechSynthesisVoice voiceWithLanguage:@"vi-VN"];
     if (viVoice) utt.voice = viVoice;
 
-    // Quy đổi rate người dùng (1.0 = chuẩn AVSpeechUtteranceDefaultSpeechRate ~0.5)
     float avRate = (float)(AVSpeechUtteranceDefaultSpeechRate * self.activeSpeakRate);
     utt.rate = MAX(AVSpeechUtteranceMinimumSpeechRate, MIN(AVSpeechUtteranceMaximumSpeechRate, avRate));
     utt.volume = 1.0f;
@@ -1065,12 +1065,12 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
 
     __weak typeof(self) weakSelf = self;
     [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)response;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (!strongSelf || token != strongSelf.speakToken) return;
 
             if (error || !data.length) {
-                // Fallback sang giọng iOS nếu Google TTS tạm thời lỗi
                 [strongSelf.pendingAudioChunks insertObject:chunk atIndex:0];
                 [strongSelf speakNextIosChunkWithToken:token];
                 return;
@@ -1106,6 +1106,8 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
 }
 
 - (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
+    (void)synthesizer;
+    (void)utterance;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self.isSpeaking) return;
         if (self.pendingAudioChunks.count > 0) {
@@ -1117,6 +1119,8 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
 }
 
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
+    (void)player;
+    (void)flag;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!self.isSpeaking) return;
         if (self.pendingAudioChunks.count > 0) {
@@ -1228,6 +1232,7 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
                       accessibilityIdentifier:@"ViSubSettingsItem"
                                      switchOn:ViSubBool(key)
                                   switchBlock:^BOOL(YTSettingsCell *cell, BOOL enabled) {
+            (void)cell;
             ViSubSetBool(enabled, key);
             [[ViSubManager shared].overlayView refreshAppearance];
             [[ViSubManager shared] applyNativeCaptionVisibility];
@@ -1252,6 +1257,8 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
         return [NSString stringWithFormat:@"%ld pt", (long)ViSubInt(kPrefFontSize)];
     }
                                                    selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger idx) {
+        (void)cell;
+        (void)idx;
         NSArray<NSNumber *> *sizes = @[@15, @18, @21, @25];
         NSArray<NSString *> *labels = @[@"Nhỏ (15 pt)", @"Vừa (18 pt)", @"Lớn (21 pt)", @"Rất lớn (25 pt)"];
         NSMutableArray *rows = [NSMutableArray array];
@@ -1259,6 +1266,8 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
         for (NSUInteger i = 0; i < sizes.count; i++) {
             if (sizes[i].integerValue == ViSubInt(kPrefFontSize)) selected = i;
             [rows addObject:[ItemClass checkmarkItemWithTitle:labels[i] titleDescription:nil selectBlock:^BOOL(YTSettingsCell *c, NSUInteger rIdx) {
+                (void)c;
+                (void)rIdx;
                 ViSubSetInt(sizes[i].integerValue, kPrefFontSize);
                 [[ViSubManager shared].overlayView refreshAppearance];
                 [settingsVC reloadData];
@@ -1282,6 +1291,8 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
         return [NSString stringWithFormat:@"%.2gx", ViSubDouble(kPrefDubRate)];
     }
                                                    selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger idx) {
+        (void)cell;
+        (void)idx;
         NSArray<NSNumber *> *rates = @[@0.95, @1.0, @1.15, @1.3, @1.5];
         NSArray<NSString *> *labels = @[@"0.95×", @"1.0× (Chuẩn)", @"1.15× (Khuyên dùng)", @"1.3×", @"1.5×"];
         NSMutableArray *rows = [NSMutableArray array];
@@ -1289,6 +1300,8 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
         for (NSUInteger i = 0; i < rates.count; i++) {
             if (fabs(rates[i].doubleValue - ViSubDouble(kPrefDubRate)) < 0.03) selected = i;
             [rows addObject:[ItemClass checkmarkItemWithTitle:labels[i] titleDescription:nil selectBlock:^BOOL(YTSettingsCell *c, NSUInteger rIdx) {
+                (void)c;
+                (void)rIdx;
                 ViSubSetDouble(rates[i].doubleValue, kPrefDubRate);
                 [settingsVC reloadData];
                 return YES;
