@@ -77,7 +77,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-tweaks:
@@ -94,7 +94,7 @@ jobs:
 
   package:
     name: Package IPA
-    runs-on: macos-latest
+    runs-on: ubuntu-22.04
     needs: build-tweaks
     permissions:
       contents: write
@@ -111,6 +111,13 @@ jobs:
         with:
           exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_visub,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,info_note,tweak_version
 
+      - name: Install Linux tools & cyan
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends binutils tar unzip zip wget file python3-pip pipx
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+
       - name: Download and validate IPA
         run: |
           wget "${{ github.event.inputs.ipa_url }}" --no-verbose -O youtube.ipa
@@ -119,9 +126,6 @@ jobs:
             echo "::error::Validation failed: The downloaded file is not a valid IPA. Detected type: $file_type."
             exit 1
           fi
-
-      - name: Install cyan
-        run: pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
 
       - name: Inject tweaks into IPA
         run: |
