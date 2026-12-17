@@ -114,9 +114,10 @@ jobs:
       - name: Install Linux tools & cyan
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends binutils tar unzip zip wget file python3-pip pipx
+          sudo apt-get install -y --no-install-recommends binutils tar unzip zip wget file python3-pip python3-venv pipx
           echo "$HOME/.local/bin" >> $GITHUB_PATH
           pipx install --force https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+          pipx inject cyan lief || true
 
       - name: Download and validate IPA
         run: |
