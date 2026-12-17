@@ -219,7 +219,7 @@ jobs:
         if: ${{ inputs.enable_visub }}
         run: |
           cd repo-src/Tweaks/ViSub && make clean package DEBUG=0 FINALPACKAGE=1
-          mv packages/*.deb ../../visub.deb
+          mv packages/*.deb "$GITHUB_WORKSPACE/visub.deb"
 
       - name: Clone Open in YouTube (Safari extension)
         run: |
