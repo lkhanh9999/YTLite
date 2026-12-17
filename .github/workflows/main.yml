@@ -9,6 +9,12 @@ on:
         required: true
         default: true
 
+      enable_ytplaybackfix:
+        description: "Integrate YTPlaybackFix (Sửa lỗi phát video)"
+        type: boolean
+        required: true
+        default: true
+
       enable_youpip:
         description: "Integrate YouPiP"
         type: boolean
@@ -84,6 +90,7 @@ jobs:
     uses: ./.github/workflows/_build_tweaks.yml
     with:
       enable_visub: ${{ inputs.enable_visub }}
+      enable_ytplaybackfix: ${{ inputs.enable_ytplaybackfix }}
       enable_youpip: ${{ inputs.enable_youpip }}
       enable_ytuhd: ${{ inputs.enable_ytuhd }}
       enable_yq: ${{ inputs.enable_yq }}
@@ -109,7 +116,7 @@ jobs:
       - name: Hide sensitive inputs
         uses: levibostian/action-hide-sensitive-inputs@v1
         with:
-          exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_visub,enable_ytabc,enable_youpip,enable_yq,enable_ytuhd,info_note,tweak_version
+          exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_visub,enable_ytabc,enable_youpip,enable_ytplaybackfix,enable_yq,enable_ytuhd,info_note,tweak_version
 
       - name: Install Linux tools & cyan
         run: |
