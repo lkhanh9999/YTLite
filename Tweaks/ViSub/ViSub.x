@@ -517,8 +517,9 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
             _centerXConstraint,
             [_pillBox.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:0.88],
 
+            // Dịch sang phải 56pt để tránh che nút mũi tên thu nhỏ video ở góc trên bên trái
             [_quickToolbar.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:10.0],
-            [_quickToolbar.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:12.0],
+            [_quickToolbar.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:56.0],
             [_quickToolbar.heightAnchor constraintEqualToConstant:28.0],
 
             [btnStack.topAnchor constraintEqualToAnchor:_quickToolbar.topAnchor constant:3.0],
