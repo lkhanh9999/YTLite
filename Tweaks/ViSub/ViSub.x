@@ -413,7 +413,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         id json = (!error && statusCode == 200 && data.length) ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
 
         if (![json isKindOfClass:[NSArray class]] || ((NSArray *)json).count == 0 || ![json[0] isKindOfClass:[NSArray class]]) {
-            // Fallback sang clients5.google.com theo từng câu trong batch nhỏ
             dispatch_group_t grp = dispatch_group_create();
             NSMutableArray<NSString *> *results = [NSMutableArray arrayWithCapacity:cleanLines.count];
             for (NSUInteger i = 0; i < cleanLines.count; i++) {
@@ -584,8 +583,9 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
             _centerXConstraint,
             [_pillBox.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:0.88],
 
-            [_quickToolbar.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:10.0],
-            [_quickToolbar.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:56.0],
+            // Đặt thanh nút [VI] [🔊] ngay bên dưới cụm nút CC và Cài đặt ở góc trên bên phải
+            [_quickToolbar.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:50.0],
+            [_quickToolbar.trailingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
             [_quickToolbar.heightAnchor constraintEqualToConstant:28.0],
 
             [btnStack.topAnchor constraintEqualToAnchor:_quickToolbar.topAnchor constant:3.0],
@@ -984,7 +984,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     NSInteger activeIdx = MAX((NSInteger)0, ViSubFindCueIndex(cues, MAX(0.0, self.lastVideoTime)));
     NSUInteger activeBatchOffset = ((NSUInteger)activeIdx / batchSize) * batchSize;
 
-    // Chọn batch quanh vị trí đang xem nếu chưa dịch; nếu đã dịch rồi thì chọn batch tiếp theo chưa dịch
     NSNumber *chosenOffset = nil;
     for (NSUInteger off = activeBatchOffset; off < cues.count; off += batchSize) {
         if (![doneOffsets containsObject:@(off)]) {
