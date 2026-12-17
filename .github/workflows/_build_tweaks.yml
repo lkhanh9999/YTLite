@@ -245,7 +245,9 @@ jobs:
           cd OpenYouTubeSafariExtension
           git sparse-checkout set --no-cone OpenYouTubeSafariExtension.appex
           git checkout
-          mv *.appex ..
+          if ls -d *.appex >/dev/null 2>&1; then
+            mv *.appex ..
+          fi
 
       - name: Upload built debs as artifacts
         uses: actions/upload-artifact@v7
