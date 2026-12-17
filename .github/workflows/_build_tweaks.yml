@@ -33,12 +33,12 @@ on:
         required: true
         default: false
 
-      enable_visub:
+      enable_ytplaybackfix:
         type: boolean
         required: true
         default: false
 
-      enable_ytplaybackfix:
+      enable_visub:
         type: boolean
         required: true
         default: false
@@ -73,7 +73,7 @@ jobs:
           echo "${{ github.workspace }}/theos/toolchain/linux/iphone/bin" >> $GITHUB_PATH
 
       - name: Cache Theos (Linux)
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix }}
+        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_ytplaybackfix || inputs.enable_visub }}
         id: theos
         uses: actions/cache@v5
         env:
@@ -84,7 +84,7 @@ jobs:
           restore-keys: ${{ env.cache-name }}
 
       - name: Setup Theos & Linux iOS Toolchain
-        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix) && steps.theos.outputs.cache-hit != 'true' }}
+        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_ytplaybackfix || inputs.enable_visub) && steps.theos.outputs.cache-hit != 'true' }}
         run: |
           git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
           mkdir -p "$THEOS/toolchain"
@@ -96,7 +96,7 @@ jobs:
           fi
 
       - name: Download iOS SDK
-        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix) && steps.theos.outputs.cache-hit != 'true' }}
+        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_ytplaybackfix || inputs.enable_visub) && steps.theos.outputs.cache-hit != 'true' }}
         run: |
           git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/theos/sdks/
           cd sdks
@@ -261,10 +261,12 @@ jobs:
         run: |
           cd YTPlaybackFix
           if ! make clean package DEBUG=0 FINALPACKAGE=1; then
+            echo "Đang tải bản .deb YTPlaybackFix chính thức..."
             deb_url=$(curl -fsSL https://api.github.com/repos/Mark02-2012/YTPlaybackFix/releases/latest | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
-            if [ -n "$deb_url" ]; then
-              wget "$deb_url" --no-verbose -O ../ytplaybackfix.deb
+            if [ -z "$deb_url" ]; then
+              deb_url=$(curl -fsSL https://api.github.com/repos/Mark02-2012/YTPlaybackFix/releases/latest | grep -oE 'https://[^"]+\.deb' | head -n 1)
             fi
+            wget "$deb_url" --no-verbose -O ../ytplaybackfix.deb
           else
             mv packages/*.deb ../ytplaybackfix.deb
           fi
