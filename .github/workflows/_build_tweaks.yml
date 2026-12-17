@@ -51,7 +51,7 @@ on:
 jobs:
   build-tweaks:
     name: Build Tweaks
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Install Dependencies
@@ -59,7 +59,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             build-essential dpkg fakeroot git curl wget perl \
-            xz-utils libio-compress-perl libio-compress-lzma-perl libtinfo6 file
+            xz-utils libio-compress-perl libio-compress-lzma-perl \
+            libtinfo6 libplist-2.0-4 libplist-utils file
 
       - name: Set THEOS environment variable
         run: |
@@ -71,7 +72,7 @@ jobs:
         id: theos
         uses: actions/cache@v5
         env:
-          cache-name: theos_linux_cache_v1
+          cache-name: theos_linux24_cache_v1
         with:
           path: theos/
           key: ${{ env.cache-name }}
