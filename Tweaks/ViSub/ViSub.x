@@ -36,6 +36,7 @@ static NSString *const kViSubControlsNotification = @"ViSubControlsVisibilityCha
 @end
 
 @interface YTMainAppControlsOverlayView : UIView
+@property (readonly, nonatomic) UIButton *closedCaptionsOrSubtitlesButton;
 - (void)setOverlayVisible:(BOOL)visible;
 @end
 
@@ -517,7 +518,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
             _centerXConstraint,
             [_pillBox.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:0.88],
 
-            // Dịch sang phải 56pt để tránh che nút mũi tên thu nhỏ video ở góc trên bên trái
             [_quickToolbar.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:10.0],
             [_quickToolbar.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:56.0],
             [_quickToolbar.heightAnchor constraintEqualToConstant:28.0],
@@ -613,6 +613,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<ViSubCue *> *> *videoCueCache;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *livePhraseCache;
 @property (nonatomic, copy) NSString *currentVideoID;
+@property (nonatomic, copy) NSString *autoTappedCCVideoID;
 @property (nonatomic, strong) NSArray<ViSubCue *> *currentCues;
 @property (nonatomic, assign) NSUInteger generationToken;
 @property (nonatomic, assign) NSTimeInterval lastVideoTime;
@@ -626,12 +627,14 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, assign) BOOL didMuteOriginal;
 
 @property (nonatomic, weak) YTPlayerViewController *activePlayerVC;
+@property (nonatomic, weak) YTMainAppControlsOverlayView *controlsOverlayView;
 @property (nonatomic, weak) ViSubOverlayView *overlayView;
 @property (nonatomic, weak) UIView *nativeCaptionView;
 
 + (instancetype)shared;
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC;
 - (void)loadSubtitlesForPlayerVC:(YTPlayerViewController *)playerVC;
+- (void)ensureYouTubeCaptionsActive;
 - (void)applyNativeCaptionVisibility;
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
 - (void)onSeek;
@@ -660,6 +663,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     if (self) {
         _synthesizer = [[AVSpeechSynthesizer alloc] init];
         _synthesizer.delegate = self;
+        _synthesizer.usesApplicationAudioSession = YES;
         _videoCueCache = [NSMutableDictionary dictionary];
         _livePhraseCache = [NSMutableDictionary dictionary];
         _pendingAudioChunks = [NSMutableArray array];
@@ -667,6 +671,16 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         _lastVideoTime = -1;
     }
     return self;
+}
+
+- (void)ensureAudioSessionReady {
+    @try {
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        [session setCategory:AVAudioSessionCategoryPlayback
+                 withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                       error:nil];
+        [session setActive:YES error:nil];
+    } @catch (NSException *e) {}
 }
 
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
@@ -717,6 +731,21 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     if (!self.nativeCaptionView) return;
     BOOL hide = (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) && ViSubBool(kPrefHideNative);
     self.nativeCaptionView.alpha = hide ? 0.01 : 1.0;
+}
+
+- (void)ensureYouTubeCaptionsActive {
+    if (!ViSubBool(kPrefSubEnabled) && !ViSubBool(kPrefDubEnabled)) return;
+    if (self.currentCues.count > 0 || !self.currentVideoID.length) return;
+    if ([self.autoTappedCCVideoID isEqualToString:self.currentVideoID]) return;
+
+    YTMainAppControlsOverlayView *controls = self.controlsOverlayView;
+    if (!controls || ![controls respondsToSelector:@selector(closedCaptionsOrSubtitlesButton)]) return;
+
+    UIButton *ccBtn = [controls closedCaptionsOrSubtitlesButton];
+    if (ccBtn && !ccBtn.selected) {
+        self.autoTappedCCVideoID = self.currentVideoID;
+        [ccBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
+    }
 }
 
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC {
@@ -794,24 +823,32 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     }
 
     NSString *baseUrl = [self extractEnglishBaseUrlFromPlayerVC:playerVC];
-    if (!baseUrl.length) return;
+    if (!baseUrl.length) {
+        [self ensureYouTubeCaptionsActive];
+        return;
+    }
 
     NSString *json3UrlStr = [baseUrl containsString:@"fmt="] ? baseUrl : [baseUrl stringByAppendingString:@"&fmt=json3"];
     NSURL *url = [NSURL URLWithString:json3UrlStr];
-    if (!url) return;
+    if (!url) {
+        [self ensureYouTubeCaptionsActive];
+        return;
+    }
 
     NSUInteger token = self.generationToken;
     __weak typeof(self) weakSelf = self;
 
     [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         (void)response;
-        if (error || !data.length) return;
-        NSArray<ViSubCue *> *cues = ViSubParseAndMergeJson3(data);
-        if (!cues.count) return;
-
+        NSArray<ViSubCue *> *cues = (!error && data.length) ? ViSubParseAndMergeJson3(data) : @[];
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
             if (!strongSelf || token != strongSelf.generationToken || ![vid isEqualToString:strongSelf.currentVideoID]) return;
+            if (!cues.count) {
+                // Nếu tải ngầm bị chặn pot token -> tự bật CC ngầm để đọc qua YTCaptionViewController
+                [strongSelf ensureYouTubeCaptionsActive];
+                return;
+            }
             strongSelf.currentCues = cues;
             [strongSelf translateCuesProgressively:cues videoID:vid token:token];
         });
@@ -1006,6 +1043,8 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
 
 - (void)speakText:(NSString *)text duration:(NSTimeInterval)duration {
     if (!text.length) return;
+    [self ensureAudioSessionReady];
+
     self.speakToken += 1;
     NSUInteger token = self.speakToken;
     self.isSpeaking = YES;
@@ -1168,8 +1207,16 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
 
 %hook YTMainAppControlsOverlayView
 
+- (void)didMoveToWindow {
+    %orig;
+    if (self.window) {
+        [ViSubManager shared].controlsOverlayView = self;
+    }
+}
+
 - (void)setOverlayVisible:(BOOL)visible {
     %orig;
+    [ViSubManager shared].controlsOverlayView = self;
     [[NSNotificationCenter defaultCenter] postNotificationName:kViSubControlsNotification object:@(visible)];
 }
 
