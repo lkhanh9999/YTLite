@@ -130,10 +130,11 @@ jobs:
 
       - name: Inject tweaks into IPA
         run: |
-          tweaks="ytplus.deb OpenYoutubeSafariExtension.appex"
-          for f in *.deb; do
-            [ -f "$f" ] && [ "$f" != "ytplus.deb" ] && tweaks="$tweaks $f"
+          tweaks="ytplus.deb"
+          for f in *.deb *.appex; do
+            [ -e "$f" ] && [ "$f" != "ytplus.deb" ] && tweaks="$tweaks $f"
           done
+          echo "Tweaks: $tweaks"
           cyan -i youtube.ipa -o YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa -uwef $tweaks -n "${{ github.event.inputs.display_name }}" -b ${{ github.event.inputs.bundle_id }}
 
       - name: Upload to GitHub Releases
