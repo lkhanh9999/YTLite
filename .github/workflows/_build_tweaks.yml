@@ -38,6 +38,11 @@ on:
         required: true
         default: false
 
+      enable_ytplaybackfix:
+        type: boolean
+        required: true
+        default: false
+
       tweak_version:
         type: string
         required: false
@@ -68,7 +73,7 @@ jobs:
           echo "${{ github.workspace }}/theos/toolchain/linux/iphone/bin" >> $GITHUB_PATH
 
       - name: Cache Theos (Linux)
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub }}
+        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix }}
         id: theos
         uses: actions/cache@v5
         env:
@@ -79,7 +84,7 @@ jobs:
           restore-keys: ${{ env.cache-name }}
 
       - name: Setup Theos & Linux iOS Toolchain
-        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub) && steps.theos.outputs.cache-hit != 'true' }}
+        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix) && steps.theos.outputs.cache-hit != 'true' }}
         run: |
           git clone --recursive --depth=1 https://github.com/theos/theos.git "$THEOS"
           mkdir -p "$THEOS/toolchain"
@@ -91,7 +96,7 @@ jobs:
           fi
 
       - name: Download iOS SDK
-        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub) && steps.theos.outputs.cache-hit != 'true' }}
+        if: ${{ (inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_visub || inputs.enable_ytplaybackfix) && steps.theos.outputs.cache-hit != 'true' }}
         run: |
           git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/theos/sdks/
           cd sdks
@@ -131,7 +136,7 @@ jobs:
           fi
 
       - name: Clone YouTubeHeader
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc }}
+        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_ytplaybackfix }}
         run: |
           if [ -d "$THEOS/include/YouTubeHeader" ]; then
             cd $THEOS/include/YouTubeHeader && git pull
@@ -144,7 +149,7 @@ jobs:
           fi
 
       - name: Clone PSHeader
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc }}
+        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_ytabc || inputs.enable_demc || inputs.enable_ytplaybackfix }}
         run: |
           if [ -d "$THEOS/include/PSHeader" ]; then
             cd $THEOS/include/PSHeader && git pull
@@ -169,7 +174,7 @@ jobs:
         run: git clone --quiet --depth=1 https://github.com/PoomSmart/YTABConfig.git
 
       - name: Clone YouGroupSettings
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_demc }}
+        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_demc || inputs.enable_ytplaybackfix }}
         run: git clone --quiet --depth=1 https://github.com/PoomSmart/YouGroupSettings.git
 
       - name: Clone YouQuality
@@ -183,6 +188,10 @@ jobs:
       - name: Clone DontEatMyContent
         if: ${{ inputs.enable_demc }}
         run: git clone --quiet --depth=1 https://github.com/therealFoxster/DontEatMyContent.git
+
+      - name: Clone YTPlaybackFix
+        if: ${{ inputs.enable_ytplaybackfix }}
+        run: git clone --quiet --depth=1 -b main https://github.com/Mark02-2012/YTPlaybackFix.git
 
       - name: Checkout repository for ViSub
         if: ${{ inputs.enable_visub }}
@@ -215,7 +224,7 @@ jobs:
           mv packages/*.deb ../ytabc.deb
 
       - name: Build YouGroupSettings
-        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_demc }}
+        if: ${{ inputs.enable_youpip || inputs.enable_ytuhd || inputs.enable_yq || inputs.enable_ryd || inputs.enable_demc || inputs.enable_ytplaybackfix }}
         run: |
           cd YouGroupSettings && make clean package DEBUG=0 FINALPACKAGE=1
           mv packages/*.deb ../ygs.deb
@@ -245,6 +254,19 @@ jobs:
             wget "$deb_url" --no-verbose -O ../demc.deb
           else
             mv packages/*.deb ../demc.deb
+          fi
+
+      - name: Build YTPlaybackFix
+        if: ${{ inputs.enable_ytplaybackfix }}
+        run: |
+          cd YTPlaybackFix
+          if ! make clean package DEBUG=0 FINALPACKAGE=1; then
+            deb_url=$(curl -fsSL https://api.github.com/repos/Mark02-2012/YTPlaybackFix/releases/latest | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
+            if [ -n "$deb_url" ]; then
+              wget "$deb_url" --no-verbose -O ../ytplaybackfix.deb
+            fi
+          else
+            mv packages/*.deb ../ytplaybackfix.deb
           fi
 
       - name: Build ViSub
