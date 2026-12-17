@@ -153,10 +153,19 @@ static void ViSubSetDouble(double val, NSString *key) {
     [[NSUserDefaults standardUserDefaults] setDouble:val forKey:key];
 }
 
-static NSURLRequest *ViSubBrowserRequest(NSURL *url) {
-    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:12.0];
+static NSString *ViSubPercentEncode(NSString *input) {
+    if (!input.length) return @"";
+    static NSCharacterSet *unreserved = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        unreserved = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"];
+    });
+    return [input stringByAddingPercentEncodingWithAllowedCharacters:unreserved] ?: @"";
+}
+
+static NSURLRequest *ViSubCleanRequest(NSURL *url) {
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:12.0];
     [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1" forHTTPHeaderField:@"User-Agent"];
-    [req setValue:@"https://translate.google.com/" forHTTPHeaderField:@"Referer"];
     return req;
 }
 
@@ -328,6 +337,37 @@ static NSArray<NSString *> *ViSubSplitTextForTts(NSString *text, NSUInteger maxL
     return chunks;
 }
 
+static void ViSubTranslateSingleFallback(NSString *line, void (^completion)(NSString * _Nullable translated)) {
+    NSString *encoded = ViSubPercentEncode(line);
+    NSString *urlStr = [NSString stringWithFormat:@"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=vi&q=%@", encoded];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        if (completion) completion(nil);
+        return;
+    }
+
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ViSubCleanRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        (void)response;
+        if (error || !data.length) {
+            if (completion) completion(nil);
+            return;
+        }
+        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([json isKindOfClass:[NSArray class]] && ((NSArray *)json).count > 0) {
+            id first = json[0];
+            if ([first isKindOfClass:[NSString class]]) {
+                if (completion) completion([(NSString *)first stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]);
+                return;
+            }
+            if ([first isKindOfClass:[NSArray class]] && ((NSArray *)first).count > 0 && [first[0] isKindOfClass:[NSString class]]) {
+                if (completion) completion([first[0] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]);
+                return;
+            }
+        }
+        if (completion) completion(nil);
+    }] resume];
+}
+
 static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(NSArray<NSString *> * _Nullable translated)) {
     if (!texts.count) {
         if (completion) completion(@[]);
@@ -341,7 +381,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     }
 
     NSString *joined = [cleanLines componentsJoinedByString:@"\n"];
-    NSString *encoded = [joined stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSString *encoded = ViSubPercentEncode(joined);
 
     if (encoded.length > 1300 && cleanLines.count > 1) {
         NSUInteger mid = cleanLines.count / 2;
@@ -361,24 +401,45 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         return;
     }
 
-    NSString *urlStr = [NSString stringWithFormat:@"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t&q=%@", encoded ?: @""];
+    NSString *urlStr = [NSString stringWithFormat:@"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t&q=%@", encoded];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) {
         if (completion) completion(nil);
         return;
     }
 
-    [[[NSURLSession sharedSession] dataTaskWithRequest:ViSubBrowserRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        (void)response;
-        if (error || !data.length) {
-            if (completion) completion(nil);
-            return;
-        }
-        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ViSubCleanRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger statusCode = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        id json = (!error && statusCode == 200 && data.length) ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+
         if (![json isKindOfClass:[NSArray class]] || ((NSArray *)json).count == 0 || ![json[0] isKindOfClass:[NSArray class]]) {
-            if (completion) completion(nil);
+            // Fallback sang clients5.google.com theo từng câu trong batch nhỏ
+            dispatch_group_t grp = dispatch_group_create();
+            NSMutableArray<NSString *> *results = [NSMutableArray arrayWithCapacity:cleanLines.count];
+            for (NSUInteger i = 0; i < cleanLines.count; i++) {
+                [results addObject:@""];
+            }
+            for (NSUInteger i = 0; i < cleanLines.count; i++) {
+                dispatch_group_enter(grp);
+                ViSubTranslateSingleFallback(cleanLines[i], ^(NSString * _Nullable res) {
+                    if (res.length) {
+                        @synchronized (results) {
+                            results[i] = res;
+                        }
+                    }
+                    dispatch_group_leave(grp);
+                });
+            }
+            dispatch_group_notify(grp, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                BOOL anyOk = NO;
+                for (NSString *s in results) {
+                    if (s.length) { anyOk = YES; break; }
+                }
+                if (completion) completion(anyOk ? results : nil);
+            });
             return;
         }
+
         NSMutableString *full = [NSMutableString string];
         for (id part in (NSArray *)json[0]) {
             if ([part isKindOfClass:[NSArray class]] && ((NSArray *)part).count > 0 && [part[0] isKindOfClass:[NSString class]]) {
@@ -671,6 +732,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, weak) UIView *nativeCaptionView;
 
 + (instancetype)shared;
+- (BOOL)isMainWatchPlayerVC:(YTPlayerViewController *)playerVC;
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC;
 - (void)loadSubtitlesForPlayerVC:(YTPlayerViewController *)playerVC;
 - (void)applyNativeCaptionVisibility;
@@ -711,8 +773,16 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     return self;
 }
 
+- (BOOL)isMainWatchPlayerVC:(YTPlayerViewController *)playerVC {
+    if (!playerVC || !playerVC.isViewLoaded || !playerVC.view) return NO;
+    if (![playerVC.view respondsToSelector:@selector(overlayView)]) return NO;
+    UIView *ov = [(YTPlayerView *)playerVC.view overlayView];
+    Class watchOverlayClass = %c(YTMainAppVideoPlayerOverlayView);
+    return (watchOverlayClass && ov && [ov isKindOfClass:watchOverlayClass]);
+}
+
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
-    if (!playerVC.isViewLoaded || !playerVC.view) return;
+    if (![self isMainWatchPlayerVC:playerVC]) return;
     UIView *target = playerVC.view;
 
     ViSubOverlayView *existing = (ViSubOverlayView *)[target viewWithTag:ViSubOverlayTag];
@@ -727,7 +797,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
             [weakSelf applyNativeCaptionVisibility];
             if (next) {
                 if (!weakSelf.currentCues.count) {
-                    [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã bật phụ đề Tiếng Việt" duration:2.2];
+                    [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã bật phụ đề Tiếng Việt" duration:2.0];
                     if (weakSelf.activePlayerVC) {
                         weakSelf.trackFetchAttempts = 0;
                         [weakSelf loadSubtitlesForPlayerVC:weakSelf.activePlayerVC];
@@ -762,8 +832,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
             [existing.leadingAnchor constraintEqualToAnchor:target.leadingAnchor],
             [existing.trailingAnchor constraintEqualToAnchor:target.trailingAnchor],
         ]];
-    } else if (target.subviews.lastObject != existing) {
-        [target bringSubviewToFront:existing];
     }
     self.overlayView = existing;
     [existing refreshAppearance];
@@ -776,7 +844,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 }
 
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC {
-    if (!playerVC) return;
+    if (![self isMainWatchPlayerVC:playerVC]) return;
     self.activePlayerVC = playerVC;
     [self ensureOverlayOnPlayerVC:playerVC];
     [self applyNativeCaptionVisibility];
@@ -872,7 +940,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     NSUInteger token = self.generationToken;
     __weak typeof(self) weakSelf = self;
 
-    [[[NSURLSession sharedSession] dataTaskWithRequest:ViSubBrowserRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ViSubCleanRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         (void)response;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -901,34 +969,45 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 }
 
 - (void)translateCuesProgressively:(NSArray<ViSubCue *> *)cues videoID:(NSString *)vid token:(NSUInteger)token {
-    const NSUInteger batchSize = 10;
-    NSInteger activeIdx = MAX((NSInteger)0, ViSubFindCueIndex(cues, MAX(0.0, self.lastVideoTime)));
-    NSUInteger startBatch = (NSUInteger)activeIdx / batchSize;
-
-    NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
-    for (NSUInteger off = startBatch * batchSize; off < cues.count; off += batchSize) {
-        [offsets addObject:@(off)];
-    }
-    for (NSUInteger off = 0; off < startBatch * batchSize; off += batchSize) {
-        [offsets addObject:@(off)];
-    }
-
-    [self translateNextOffsetInList:offsets index:0 cues:cues videoID:vid token:token batchSize:batchSize];
+    const NSUInteger batchSize = 6;
+    NSMutableSet<NSNumber *> *doneOffsets = [NSMutableSet set];
+    [self translateNextDynamicBatchForCues:cues videoID:vid token:token batchSize:batchSize doneOffsets:doneOffsets];
 }
 
-- (void)translateNextOffsetInList:(NSArray<NSNumber *> *)offsets
-                            index:(NSUInteger)listIdx
-                             cues:(NSArray<ViSubCue *> *)cues
-                          videoID:(NSString *)vid
-                            token:(NSUInteger)token
-                        batchSize:(NSUInteger)batchSize {
+- (void)translateNextDynamicBatchForCues:(NSArray<ViSubCue *> *)cues
+                                 videoID:(NSString *)vid
+                                   token:(NSUInteger)token
+                               batchSize:(NSUInteger)batchSize
+                             doneOffsets:(NSMutableSet<NSNumber *> *)doneOffsets {
     if (token != self.generationToken || ![vid isEqualToString:self.currentVideoID]) return;
-    if (listIdx >= offsets.count) {
+
+    NSInteger activeIdx = MAX((NSInteger)0, ViSubFindCueIndex(cues, MAX(0.0, self.lastVideoTime)));
+    NSUInteger activeBatchOffset = ((NSUInteger)activeIdx / batchSize) * batchSize;
+
+    // Chọn batch quanh vị trí đang xem nếu chưa dịch; nếu đã dịch rồi thì chọn batch tiếp theo chưa dịch
+    NSNumber *chosenOffset = nil;
+    for (NSUInteger off = activeBatchOffset; off < cues.count; off += batchSize) {
+        if (![doneOffsets containsObject:@(off)]) {
+            chosenOffset = @(off);
+            break;
+        }
+    }
+    if (!chosenOffset) {
+        for (NSUInteger off = 0; off < activeBatchOffset; off += batchSize) {
+            if (![doneOffsets containsObject:@(off)]) {
+                chosenOffset = @(off);
+                break;
+            }
+        }
+    }
+
+    if (!chosenOffset) {
         self.videoCueCache[vid] = cues;
         return;
     }
 
-    NSUInteger offset = offsets[listIdx].unsignedIntegerValue;
+    [doneOffsets addObject:chosenOffset];
+    NSUInteger offset = chosenOffset.unsignedIntegerValue;
     NSUInteger len = MIN(batchSize, cues.count - offset);
     NSMutableArray<NSString *> *batchTexts = [NSMutableArray arrayWithCapacity:len];
     for (NSUInteger i = 0; i < len; i++) {
@@ -939,13 +1018,16 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
     ViSubTranslateBatch(batchTexts, ^(NSArray<NSString *> * _Nullable translated) {
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf || token != strongSelf.generationToken) return;
+            if (!strongSelf || token != strongSelf.generationToken || ![vid isEqualToString:strongSelf.currentVideoID]) return;
             if (translated.count == len) {
                 for (NSUInteger i = 0; i < len; i++) {
-                    cues[offset + i].viText = translated[i];
+                    if (translated[i].length) {
+                        cues[offset + i].viText = translated[i];
+                    }
                 }
+                [strongSelf onVideoTimeChanged:MAX(0.0, strongSelf.lastVideoTime)];
             }
-            [strongSelf translateNextOffsetInList:offsets index:listIdx + 1 cues:cues videoID:vid token:token batchSize:batchSize];
+            [strongSelf translateNextDynamicBatchForCues:cues videoID:vid token:token batchSize:batchSize doneOffsets:doneOffsets];
         });
     });
 }
@@ -1059,7 +1141,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     }
 
     ViSubCue *cue = self.currentCues[idx];
-    [self.overlayView updateWithVi:(cue.viText.length ? cue.viText : @"...") en:cue.enText];
+    [self.overlayView updateWithVi:(cue.viText.length ? cue.viText : @"Đang dịch...") en:cue.enText];
 
     if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking && idx != self.lastSpokenCueIdx && cue.viText.length > 0) {
         self.lastSpokenCueIdx = idx;
@@ -1167,8 +1249,8 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     NSString *chunk = self.pendingAudioChunks.firstObject;
     [self.pendingAudioChunks removeObjectAtIndex:0];
 
-    NSString *encoded = [chunk stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
-    NSString *urlStr = [NSString stringWithFormat:@"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=%@", encoded ?: @""];
+    NSString *encoded = ViSubPercentEncode(chunk);
+    NSString *urlStr = [NSString stringWithFormat:@"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=%@", encoded];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) {
         [self speakNextIosChunkWithToken:token];
@@ -1176,7 +1258,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     }
 
     __weak typeof(self) weakSelf = self;
-    [[[NSURLSession sharedSession] dataTaskWithRequest:ViSubBrowserRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    [[[NSURLSession sharedSession] dataTaskWithRequest:ViSubCleanRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         (void)response;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
@@ -1250,7 +1332,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 %hook YTPlayerView
 
-// Chỉ route chạm vào 2 nút ViSub trước rồi trả phần còn lại cho YTPlayerView (không đụng subviews khi xoay màn hình)
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *viSub = [self viewWithTag:ViSubOverlayTag];
     if (viSub && !viSub.hidden && viSub.alpha > 0.01) {
@@ -1274,7 +1355,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
-    NSTimeInterval t = time.time;
+    NSTimeInterval t = time ? time.time : 0.0;
     dispatch_async(dispatch_get_main_queue(), ^{
         [[ViSubManager shared] attachToPlayerVC:self];
         [[ViSubManager shared] onVideoTimeChanged:t];
@@ -1283,7 +1364,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
-    NSTimeInterval t = time.time;
+    NSTimeInterval t = time ? time.time : 0.0;
     dispatch_async(dispatch_get_main_queue(), ^{
         [[ViSubManager shared] attachToPlayerVC:self];
         [[ViSubManager shared] onVideoTimeChanged:t];
@@ -1293,7 +1374,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 - (void)pause {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[ViSubManager shared] stopDubbing];
+        if ([[ViSubManager shared] isMainWatchPlayerVC:self]) {
+            [[ViSubManager shared] stopDubbing];
+        }
     });
 }
 
