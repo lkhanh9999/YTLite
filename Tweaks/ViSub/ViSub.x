@@ -1,0 +1,1315 @@
+#import <UIKit/UIKit.h>
+#import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
+#import <objc/runtime.h>
+
+static const NSInteger ViSubSection = 8742;
+static NSString *const kViSubControlsNotification = @"ViSubControlsVisibilityChangedNotification";
+
+#pragma mark - Forward Declarations (Khớp YouTube iOS runtime)
+
+@interface YTSingleVideoTime : NSObject
+@property (nonatomic, readonly) CGFloat time;
+@end
+
+@interface YTSingleVideoController : NSObject
+- (void)setMuted:(BOOL)muted;
+- (void)setVolume:(float)volume;
+@end
+
+@interface YTPlayerView : UIView
+@property (nonatomic, readonly) UIView *overlayView;
+@end
+
+@interface YTPlayerViewController : UIViewController
+@property (nonatomic, readonly) NSString *contentVideoID;
+@property (nonatomic, readonly) id playerResponse;
+@property (nonatomic, readonly) YTSingleVideoController *activeVideo;
+- (void)setActiveCaptionTrack:(id)track;
+- (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2;
+- (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time;
+- (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time;
+- (void)pause;
+@end
+
+@interface YTMainAppVideoPlayerOverlayView : UIView
+@end
+
+@interface YTMainAppControlsOverlayView : UIView
+- (void)setOverlayVisible:(BOOL)visible;
+@end
+
+@interface YTCaptionViewController : UIViewController
+- (UIView *)captionView;
+@end
+
+@interface YTSettingsCell : UITableViewCell
+- (void)setSwitchOn:(BOOL)on animated:(BOOL)animated;
+@end
+
+@interface YTSettingsSectionItem : NSObject
++ (instancetype)switchItemWithTitle:(NSString *)title
+                   titleDescription:(NSString *)titleDescription
+            accessibilityIdentifier:(NSString *)accessibilityIdentifier
+                           switchOn:(BOOL)switchOn
+                        switchBlock:(BOOL (^)(YTSettingsCell *cell, BOOL enabled))switchBlock
+                      settingItemId:(int)settingItemId;
++ (instancetype)itemWithTitle:(NSString *)title
+             titleDescription:(NSString *)titleDescription
+      accessibilityIdentifier:(NSString *)accessibilityIdentifier
+              detailTextBlock:(NSString * (^)(void))detailTextBlock
+                  selectBlock:(BOOL (^)(YTSettingsCell *cell, NSUInteger arg1))selectBlock;
++ (instancetype)checkmarkItemWithTitle:(NSString *)title
+                      titleDescription:(NSString *)titleDescription
+                           selectBlock:(BOOL (^)(YTSettingsCell *cell, NSUInteger arg1))selectBlock;
+@end
+
+@interface YTSettingsPickerViewController : UIViewController
+- (instancetype)initWithNavTitle:(NSString *)navTitle
+              pickerSectionTitle:(NSString *)pickerSectionTitle
+                            rows:(NSArray *)rows
+               selectedItemIndex:(NSUInteger)selectedItemIndex
+                 parentResponder:(id)parentResponder;
+@end
+
+@interface YTSettingsViewController : UIViewController
+- (void)pushViewController:(UIViewController *)viewController;
+- (void)reloadData;
+- (void)setSectionItems:(NSArray *)items
+            forCategory:(NSInteger)category
+                  title:(NSString *)title
+                   icon:(id)icon
+       titleDescription:(NSString *)titleDescription
+           headerHidden:(BOOL)headerHidden;
+- (void)setSectionItems:(NSArray *)items
+            forCategory:(NSInteger)category
+                  title:(NSString *)title
+       titleDescription:(NSString *)titleDescription
+           headerHidden:(BOOL)headerHidden;
+@end
+
+@interface YTSettingsSectionItemManager : NSObject
+- (id)parentResponder;
+- (void)updateSectionForCategory:(NSUInteger)category withEntry:(id)entry;
+@end
+
+@interface YTSettingsGroupData : NSObject
+@property (nonatomic, readonly) NSInteger type;
++ (NSMutableArray<NSNumber *> *)tweaks;
+- (NSArray<NSNumber *> *)orderedCategories;
+@end
+
+@interface YTAppSettingsPresentationData : NSObject
++ (NSArray<NSNumber *> *)settingsCategoryOrder;
+@end
+
+@interface YTPlayerResponseObject : NSObject
+- (id)playerData;
+@end
+
+#pragma mark - Settings Helpers
+
+static NSString *const kPrefSubEnabled = @"ViSub_Enabled";
+static NSString *const kPrefBilingual = @"ViSub_Bilingual";
+static NSString *const kPrefHideNative = @"ViSub_HideNative";
+static NSString *const kPrefFontSize = @"ViSub_FontSize";
+static NSString *const kPrefDubEnabled = @"ViSub_DubEnabled";
+static NSString *const kPrefDubUseGoogle = @"ViSub_DubUseGoogle";
+static NSString *const kPrefDubRate = @"ViSub_DubRate";
+static NSString *const kPrefMuteOriginal = @"ViSub_MuteOriginal";
+
+static void ViSubInitDefaults(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud registerDefaults:@{
+        kPrefSubEnabled: @YES,
+        kPrefBilingual: @YES,
+        kPrefHideNative: @YES,
+        kPrefFontSize: @(18),
+        kPrefDubEnabled: @NO,
+        kPrefDubUseGoogle: @NO,
+        kPrefDubRate: @(1.15),
+        kPrefMuteOriginal: @YES,
+    }];
+}
+
+static BOOL ViSubBool(NSString *key) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:key];
+}
+
+static void ViSubSetBool(BOOL val, NSString *key) {
+    [[NSUserDefaults standardUserDefaults] setBool:val forKey:key];
+}
+
+static NSInteger ViSubInt(NSString *key) {
+    return [[NSUserDefaults standardUserDefaults] integerForKey:key];
+}
+
+static void ViSubSetInt(NSInteger val, NSString *key) {
+    [[NSUserDefaults standardUserDefaults] setInteger:val forKey:key];
+}
+
+static double ViSubDouble(NSString *key) {
+    return [[NSUserDefaults standardUserDefaults] doubleForKey:key];
+}
+
+static void ViSubSetDouble(double val, NSString *key) {
+    [[NSUserDefaults standardUserDefaults] setDouble:val forKey:key];
+}
+
+#pragma mark - Subtitle Cue Model
+
+@interface ViSubCue : NSObject
+@property (nonatomic, assign) NSTimeInterval startSec;
+@property (nonatomic, assign) NSTimeInterval endSec;
+@property (nonatomic, copy) NSString *enText;
+@property (nonatomic, copy) NSString *viText;
+@end
+
+@implementation ViSubCue
+@end
+
+#pragma mark - Text & Translation Utilities
+
+static NSString *ViSubDecodeEntities(NSString *input) {
+    if (!input.length) return @"";
+    NSString *s = input;
+    NSDictionary<NSString *, NSString *> *map = @{
+        @"&amp;": @"&",
+        @"&lt;": @"<",
+        @"&gt;": @">",
+        @"&quot;": @"\"",
+        @"&#39;": @"'",
+        @"&#x27;": @"'",
+        @"&apos;": @"'",
+        @"&nbsp;": @" ",
+        @"\n": @" ",
+        @"\r": @" ",
+    };
+    for (NSString *k in map) {
+        s = [s stringByReplacingOccurrencesOfString:k withString:map[k]];
+    }
+    while ([s containsString:@"  "]) {
+        s = [s stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    }
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+static NSArray<ViSubCue *> *ViSubParseAndMergeJson3(NSData *data) {
+    if (!data.length) return @[];
+    NSError *err = nil;
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+    if (err || ![json isKindOfClass:[NSDictionary class]]) return @[];
+
+    NSArray *events = json[@"events"];
+    if (![events isKindOfClass:[NSArray class]]) return @[];
+
+    NSMutableArray<ViSubCue *> *raw = [NSMutableArray array];
+    for (id evObj in events) {
+        if (![evObj isKindOfClass:[NSDictionary class]]) continue;
+        NSDictionary *ev = (NSDictionary *)evObj;
+        NSNumber *tStartMs = ev[@"tStartMs"];
+        NSArray *segs = ev[@"segs"];
+        if (![tStartMs isKindOfClass:[NSNumber class]] || ![segs isKindOfClass:[NSArray class]]) continue;
+
+        NSMutableString *buf = [NSMutableString string];
+        for (id seg in segs) {
+            if ([seg isKindOfClass:[NSDictionary class]] && [seg[@"utf8"] isKindOfClass:[NSString class]]) {
+                [buf appendString:seg[@"utf8"]];
+            }
+        }
+        NSString *cleaned = ViSubDecodeEntities(buf);
+        if (!cleaned.length) continue;
+
+        double startSec = MAX(0.0, tStartMs.doubleValue / 1000.0);
+        NSNumber *dDurMs = ev[@"dDurationMs"];
+        double durSec = ([dDurMs isKindOfClass:[NSNumber class]] && dDurMs.doubleValue > 0) ? (dDurMs.doubleValue / 1000.0) : 3.0;
+
+        ViSubCue *prev = raw.lastObject;
+        if (prev && [prev.text isKindOfClass:[NSString class]]) {
+            // unused
+        }
+        if (prev && [prev.enText isEqualToString:cleaned] && (startSec - prev.startSec) < 1.5) {
+            prev.endSec = MAX(prev.endSec, startSec + durSec);
+            continue;
+        }
+        if (prev && prev.endSec > startSec) {
+            prev.endSec = MAX(prev.startSec + 0.25, startSec);
+        }
+
+        ViSubCue *cue = [[ViSubCue alloc] init];
+        cue.startSec = startSec;
+        cue.endSec = startSec + durSec;
+        cue.enText = cleaned;
+        cue.viText = @"";
+        [raw addObject:cue];
+    }
+
+    // Ghép câu ngắn thành câu hoàn chỉnh
+    NSMutableArray<ViSubCue *> *merged = [NSMutableArray array];
+    NSMutableString *accText = [NSMutableString string];
+    double accStart = 0;
+    double accEnd = 0;
+
+    for (NSUInteger i = 0; i < raw.count; i++) {
+        ViSubCue *c = raw[i];
+        if (accText.length == 0) {
+            accStart = c.startSec;
+            accEnd = c.endSec;
+            [accText appendString:c.enText];
+        } else {
+            [accText appendFormat:@" %@", c.enText];
+            accEnd = MAX(accEnd, c.endSec);
+        }
+
+        ViSubCue *next = (i + 1 < raw.count) ? raw[i + 1] : nil;
+        double gap = next ? (next.startSec - accEnd) : 999.0;
+        double totalDur = accEnd - accStart;
+        BOOL endsSentence = [accText hasSuffix:@"."] || [accText hasSuffix:@"!"] || [accText hasSuffix:@"?"];
+        BOOL shouldFlush = !next || endsSentence || gap > 0.7 || accText.length >= 90 || totalDur >= 5.5;
+
+        if (shouldFlush) {
+            if (next && accEnd > next.startSec) {
+                accEnd = MAX(accStart + 0.4, next.startSec);
+            }
+            ViSubCue *mc = [[ViSubCue alloc] init];
+            mc.startSec = accStart;
+            mc.endSec = MAX(accStart + 0.5, accEnd);
+            mc.enText = [accText copy];
+            mc.viText = @"";
+            [merged addObject:mc];
+            [accText setString:@""];
+        }
+    }
+
+    return merged;
+}
+
+static NSInteger ViSubFindCueIndex(NSArray<ViSubCue *> *cues, NSTimeInterval timeSec) {
+    if (!cues.count || timeSec < 0) return -1;
+    NSInteger low = 0;
+    NSInteger high = (NSInteger)cues.count - 1;
+    while (low <= high) {
+        NSInteger mid = (low + high) >> 1;
+        ViSubCue *cue = cues[mid];
+        if (timeSec < cue.startSec) {
+            high = mid - 1;
+        } else if (timeSec >= cue.endSec) {
+            low = mid + 1;
+        } else {
+            return mid;
+        }
+    }
+    return -1;
+}
+
+static NSArray<NSString *> *ViSubSplitTextForTts(NSString *text, NSUInteger maxLen) {
+    NSString *cleaned = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!cleaned.length) return @[];
+    if (cleaned.length <= maxLen) return @[cleaned];
+
+    NSMutableArray<NSString *> *chunks = [NSMutableArray array];
+    NSString *rem = cleaned;
+    while (rem.length > maxLen) {
+        NSString *slice = [rem substringToIndex:maxLen];
+        NSInteger splitAt = -1;
+        for (NSString *sep in @[@". ", @"! ", @"? ", @"; ", @", ", @" "]) {
+            NSRange r = [slice rangeOfString:sep options:NSBackwardsSearch];
+            if (r.location != NSNotFound && r.location > (NSUInteger)(maxLen * 0.35)) {
+                splitAt = (NSInteger)(r.location + ([sep isEqualToString:@" "] ? 0 : 1));
+                break;
+            }
+        }
+        if (splitAt <= 0) splitAt = (NSInteger)maxLen;
+        NSString *piece = [[rem substringToIndex:(NSUInteger)splitAt] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (piece.length) [chunks addObject:piece];
+        rem = [[rem substringFromIndex:(NSUInteger)splitAt] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    if (rem.length) [chunks addObject:rem];
+    return chunks;
+}
+
+static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(NSArray<NSString *> * _Nullable translated)) {
+    if (!texts.count) {
+        if (completion) completion(@[]);
+        return;
+    }
+
+    NSMutableArray<NSString *> *cleanLines = [NSMutableArray arrayWithCapacity:texts.count];
+    for (NSString *t in texts) {
+        NSString *oneLine = [[t stringByReplacingOccurrencesOfString:@"\n" withString:@" "] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        [cleanLines addObject:oneLine];
+    }
+
+    NSString *joined = [cleanLines componentsJoinedByString:@"\n"];
+    NSString *encoded = [joined stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+
+    if (encoded.length > 1300 && cleanLines.count > 1) {
+        NSUInteger mid = cleanLines.count / 2;
+        NSArray *left = [cleanLines subarrayWithRange:NSMakeRange(0, mid)];
+        NSArray *right = [cleanLines subarrayWithRange:NSMakeRange(mid, cleanLines.count - mid)];
+        ViSubTranslateBatch(left, ^(NSArray<NSString *> * _Nullable lRes) {
+            ViSubTranslateBatch(right, ^(NSArray<NSString *> * _Nullable rRes) {
+                if (!lRes || !rRes) {
+                    if (completion) completion(nil);
+                    return;
+                }
+                NSMutableArray *combined = [NSMutableArray arrayWithArray:lRes];
+                [combined addObjectsFromArray:rRes];
+                if (completion) completion(combined);
+            });
+        });
+        return;
+    }
+
+    NSString *urlStr = [NSString stringWithFormat:@"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t&q=%@", encoded ?: @""];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        if (completion) completion(nil);
+        return;
+    }
+
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error || !data.length) {
+            if (completion) completion(nil);
+            return;
+        }
+        id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![json isKindOfClass:[NSArray class]] || ((NSArray *)json).count == 0 || ![json[0] isKindOfClass:[NSArray class]]) {
+            if (completion) completion(nil);
+            return;
+        }
+        NSMutableString *full = [NSMutableString string];
+        for (id part in (NSArray *)json[0]) {
+            if ([part isKindOfClass:[NSArray class]] && ((NSArray *)part).count > 0 && [part[0] isKindOfClass:[NSString class]]) {
+                [full appendString:part[0]];
+            }
+        }
+
+        if (cleanLines.count == 1) {
+            NSString *trimmed = [full stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (completion) completion(@[trimmed ?: @""]);
+            return;
+        }
+
+        NSArray<NSString *> *parts = [full componentsSeparatedByString:@"\n"];
+        if (parts.count != cleanLines.count) {
+            NSUInteger mid = cleanLines.count / 2;
+            NSArray *left = [cleanLines subarrayWithRange:NSMakeRange(0, mid)];
+            NSArray *right = [cleanLines subarrayWithRange:NSMakeRange(mid, cleanLines.count - mid)];
+            ViSubTranslateBatch(left, ^(NSArray<NSString *> * _Nullable lRes) {
+                ViSubTranslateBatch(right, ^(NSArray<NSString *> * _Nullable rRes) {
+                    if (!lRes || !rRes) {
+                        if (completion) completion(nil);
+                        return;
+                    }
+                    NSMutableArray *combined = [NSMutableArray arrayWithArray:lRes];
+                    [combined addObjectsFromArray:rRes];
+                    if (completion) completion(combined);
+                });
+            });
+            return;
+        }
+
+        NSMutableArray<NSString *> *outArr = [NSMutableArray arrayWithCapacity:parts.count];
+        for (NSString *p in parts) {
+            [outArr addObject:[p stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]];
+        }
+        if (completion) completion(outArr);
+    }] resume];
+}
+
+#pragma mark - Overlay UI View
+
+@interface ViSubOverlayView : UIView
+@property (nonatomic, strong) UIView *pillBox;
+@property (nonatomic, strong) UILabel *viLabel;
+@property (nonatomic, strong) UILabel *enLabel;
+@property (nonatomic, strong) UIView *quickToolbar;
+@property (nonatomic, strong) UIButton *subToggleBtn;
+@property (nonatomic, strong) UIButton *dubToggleBtn;
+@property (nonatomic, strong) NSLayoutConstraint *bottomConstraint;
+@property (nonatomic, strong) NSLayoutConstraint *centerXConstraint;
+@property (nonatomic, assign) CGFloat customBottomOffset;
+@property (nonatomic, assign) CGFloat customCenterXOffset;
+@property (nonatomic, copy) void (^onToggleSub)(void);
+@property (nonatomic, copy) void (^onToggleDub)(void);
+- (void)updateWithVi:(NSString *)viText en:(NSString *)enText;
+- (void)refreshAppearance;
+@end
+
+@implementation ViSubOverlayView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.userInteractionEnabled = YES;
+        _customBottomOffset = -34.0;
+        _customCenterXOffset = 0.0;
+
+        // Khung phụ đề ở đáy player
+        _pillBox = [[UIView alloc] init];
+        _pillBox.translatesAutoresizingMaskIntoConstraints = NO;
+        _pillBox.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.74];
+        _pillBox.layer.cornerRadius = 8.0;
+        _pillBox.clipsToBounds = YES;
+        _pillBox.hidden = YES;
+
+        UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+        [_pillBox addGestureRecognizer:pan];
+
+        _viLabel = [[UILabel alloc] init];
+        _viLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _viLabel.textColor = [UIColor whiteColor];
+        _viLabel.textAlignment = NSTextAlignmentCenter;
+        _viLabel.numberOfLines = 0;
+
+        _enLabel = [[UILabel alloc] init];
+        _enLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _enLabel.textColor = [UIColor colorWithWhite:0.86 alpha:0.95];
+        _enLabel.textAlignment = NSTextAlignmentCenter;
+        _enLabel.numberOfLines = 0;
+
+        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[_viLabel, _enLabel]];
+        stack.translatesAutoresizingMaskIntoConstraints = NO;
+        stack.axis = UILayoutConstraintAxisVertical;
+        stack.spacing = 3.0;
+        stack.alignment = UIStackViewAlignmentCenter;
+
+        [_pillBox addSubview:stack];
+        [self addSubview:_pillBox];
+
+        // Thanh nút bật nhanh [VI] [🔊] ở góc trên bên phải
+        _quickToolbar = [[UIView alloc] init];
+        _quickToolbar.translatesAutoresizingMaskIntoConstraints = NO;
+        _quickToolbar.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.72];
+        _quickToolbar.layer.cornerRadius = 14.0;
+        _quickToolbar.alpha = 0.0;
+
+        _subToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _subToggleBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [_subToggleBtn setTitle:@"VI" forState:UIControlStateNormal];
+        _subToggleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0];
+        _subToggleBtn.layer.cornerRadius = 10.0;
+        [_subToggleBtn addTarget:self action:@selector(didTapSub) forControlEvents:UIControlEventTouchUpInside];
+
+        _dubToggleBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _dubToggleBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [_dubToggleBtn setTitle:@"🔊" forState:UIControlStateNormal];
+        _dubToggleBtn.titleLabel.font = [UIFont systemFontOfSize:12.0];
+        _dubToggleBtn.layer.cornerRadius = 10.0;
+        [_dubToggleBtn addTarget:self action:@selector(didTapDub) forControlEvents:UIControlEventTouchUpInside];
+
+        UIStackView *btnStack = [[UIStackView alloc] initWithArrangedSubviews:@[_subToggleBtn, _dubToggleBtn]];
+        btnStack.translatesAutoresizingMaskIntoConstraints = NO;
+        btnStack.axis = UILayoutConstraintAxisHorizontal;
+        btnStack.spacing = 6.0;
+        btnStack.distribution = UIStackViewDistributionFillEqually;
+
+        [_quickToolbar addSubview:btnStack];
+        [self addSubview:_quickToolbar];
+
+        _bottomConstraint = [_pillBox.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:_customBottomOffset];
+        _centerXConstraint = [_pillBox.centerXAnchor constraintEqualToAnchor:self.centerXAnchor constant:_customCenterXOffset];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [stack.topAnchor constraintEqualToAnchor:_pillBox.topAnchor constant:6.0],
+            [stack.bottomAnchor constraintEqualToAnchor:_pillBox.bottomAnchor constant:-6.0],
+            [stack.leadingAnchor constraintEqualToAnchor:_pillBox.leadingAnchor constant:12.0],
+            [stack.trailingAnchor constraintEqualToAnchor:_pillBox.trailingAnchor constant:-12.0],
+
+            _bottomConstraint,
+            _centerXConstraint,
+            [_pillBox.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:0.88],
+
+            [_quickToolbar.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:10.0],
+            [_quickToolbar.leadingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.leadingAnchor constant:12.0],
+            [_quickToolbar.heightAnchor constraintEqualToConstant:28.0],
+
+            [btnStack.topAnchor constraintEqualToAnchor:_quickToolbar.topAnchor constant:3.0],
+            [btnStack.bottomAnchor constraintEqualToAnchor:_quickToolbar.bottomAnchor constant:-3.0],
+            [btnStack.leadingAnchor constraintEqualToAnchor:_quickToolbar.leadingAnchor constant:5.0],
+            [btnStack.trailingAnchor constraintEqualToAnchor:_quickToolbar.trailingAnchor constant:-5.0],
+            [_subToggleBtn.widthAnchor constraintEqualToConstant:34.0],
+            [_dubToggleBtn.widthAnchor constraintEqualToConstant:34.0],
+        ]];
+
+        [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onControlsVisibility:) name:kViSubControlsNotification object:nil];
+        [self refreshAppearance];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+// Chỉ nhận chạm vào thanh nút nhanh và khung phụ đề, không cản thao tác video
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (hit == self) return nil;
+    return hit;
+}
+
+- (void)onControlsVisibility:(NSNotification *)note {
+    BOOL visible = [note.object boolValue];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [UIView animateWithDuration:0.2 animations:^{
+            self.quickToolbar.alpha = visible ? 1.0 : 0.0;
+        }];
+    });
+}
+
+- (void)handlePan:(UIPanGestureRecognizer *)pan {
+    CGPoint delta = [pan translationInView:self];
+    [pan setTranslation:CGPointZero inView:self];
+    self.customCenterXOffset += delta.x;
+    self.customBottomOffset = MIN(-10.0, MAX(-220.0, self.customBottomOffset + delta.y));
+    self.centerXConstraint.constant = self.customCenterXOffset;
+    self.bottomConstraint.constant = self.customBottomOffset;
+}
+
+- (void)didTapSub {
+    if (self.onToggleSub) self.onToggleSub();
+}
+
+- (void)didTapDub {
+    if (self.onToggleDub) self.onToggleDub();
+}
+
+- (void)refreshAppearance {
+    BOOL subOn = ViSubBool(kPrefSubEnabled);
+    BOOL dubOn = ViSubBool(kPrefDubEnabled);
+    NSInteger fontSize = MAX(13, ViSubInt(kPrefFontSize));
+
+    self.viLabel.font = [UIFont boldSystemFontOfSize:(CGFloat)fontSize];
+    self.enLabel.font = [UIFont systemFontOfSize:MAX(11.0, (CGFloat)fontSize * 0.78)];
+    self.enLabel.hidden = !ViSubBool(kPrefBilingual);
+
+    self.subToggleBtn.backgroundColor = subOn ? [UIColor colorWithRed:1.0 green:0.0 blue:0.2 alpha:0.9] : [UIColor colorWithWhite:1.0 alpha:0.12];
+    [self.subToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+
+    self.dubToggleBtn.backgroundColor = dubOn ? [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.12];
+    [self.dubToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+
+    if (!subOn) {
+        self.pillBox.hidden = YES;
+    }
+}
+
+- (void)updateWithVi:(NSString *)viText en:(NSString *)enText {
+    if (!ViSubBool(kPrefSubEnabled) || (!viText.length && !enText.length)) {
+        self.pillBox.hidden = YES;
+        return;
+    }
+    self.viLabel.text = viText ?: @"";
+    self.enLabel.text = enText ?: @"";
+    self.enLabel.hidden = !ViSubBool(kPrefBilingual) || !enText.length;
+    self.pillBox.hidden = NO;
+}
+
+@end
+
+#pragma mark - ViSub Core Manager (Subtitles + Dubbing)
+
+@interface ViSubManager : NSObject <AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate>
+@property (nonatomic, strong) AVSpeechSynthesizer *synthesizer;
+@property (nonatomic, strong) AVAudioPlayer *audioPlayer;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<ViSubCue *> *> *videoCueCache;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *livePhraseCache;
+@property (nonatomic, copy) NSString *currentVideoID;
+@property (nonatomic, strong) NSArray<ViSubCue *> *currentCues;
+@property (nonatomic, assign) NSUInteger generationToken;
+@property (nonatomic, assign) NSTimeInterval lastVideoTime;
+@property (nonatomic, copy) NSString *lastLiveEnText;
+
+@property (nonatomic, assign) BOOL isSpeaking;
+@property (nonatomic, assign) NSInteger lastSpokenCueIdx;
+@property (nonatomic, assign) NSUInteger speakToken;
+@property (nonatomic, strong) NSMutableArray<NSString *> *pendingAudioChunks;
+@property (nonatomic, assign) double activeSpeakRate;
+@property (nonatomic, assign) BOOL didMuteOriginal;
+
+@property (nonatomic, weak) YTPlayerViewController *activePlayerVC;
+@property (nonatomic, weak) ViSubOverlayView *overlayView;
+@property (nonatomic, weak) UIView *nativeCaptionView;
+
++ (instancetype)shared;
+- (void)attachToPlayerVC:(YTPlayerViewController *)playerVC;
+- (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
+- (void)onSeek;
+- (void)stopDubbing;
+- (void)handleLiveCaptionView:(UIView *)captionView;
+@end
+
+@implementation ViSubManager
+
++ (instancetype)shared {
+    static ViSubManager *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[ViSubManager alloc] init];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _synthesizer = [[AVSpeechSynthesizer alloc] init];
+        _synthesizer.delegate = self;
+        _videoCueCache = [NSMutableDictionary dictionary];
+        _livePhraseCache = [NSMutableDictionary dictionary];
+        _pendingAudioChunks = [NSMutableArray array];
+        _lastSpokenCueIdx = -1;
+        _lastVideoTime = -1;
+    }
+    return self;
+}
+
+- (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
+    if (![playerVC.view isKindOfClass:[YTPlayerView class]]) return;
+    YTPlayerView *pv = (YTPlayerView *)playerVC.view;
+    UIView *target = pv.overlayView ?: pv;
+    if (!target) return;
+
+    ViSubOverlayView *existing = (ViSubOverlayView *)[target viewWithTag:87421];
+    if (!existing) {
+        existing = [[ViSubOverlayView alloc] initWithFrame:CGRectZero];
+        existing.tag = 87421;
+        __weak typeof(self) weakSelf = self;
+        existing.onToggleSub = ^{
+            BOOL next = !ViSubBool(kPrefSubEnabled);
+            ViSubSetBool(next, kPrefSubEnabled);
+            [weakSelf.overlayView refreshAppearance];
+            [weakSelf applyNativeCaptionVisibility];
+            if (next && weakSelf.activePlayerVC) {
+                [weakSelf loadSubtitlesForPlayerVC:weakSelf.activePlayerVC];
+            }
+        };
+        existing.onToggleDub = ^{
+            BOOL next = !ViSubBool(kPrefDubEnabled);
+            ViSubSetBool(next, kPrefDubEnabled);
+            [weakSelf.overlayView refreshAppearance];
+            if (!next) {
+                [weakSelf stopDubbing];
+            } else if (weakSelf.activePlayerVC) {
+                [weakSelf loadSubtitlesForPlayerVC:weakSelf.activePlayerVC];
+            }
+        };
+        [target addSubview:existing];
+        [NSLayoutConstraint activateConstraints:@[
+            [existing.topAnchor constraintEqualToAnchor:target.topAnchor],
+            [existing.bottomAnchor constraintEqualToAnchor:target.bottomAnchor],
+            [existing.leadingAnchor constraintEqualToAnchor:target.leadingAnchor],
+            [existing.trailingAnchor constraintEqualToAnchor:target.trailingAnchor],
+        ]];
+    }
+    self.overlayView = existing;
+    [existing refreshAppearance];
+}
+
+- (void)applyNativeCaptionVisibility {
+    if (!self.nativeCaptionView) return;
+    BOOL hide = (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) && ViSubBool(kPrefHideNative);
+    // Giữ alpha = 0.01 để UIKit vẫn render chữ bên trong phục vụ live fallback
+    self.nativeCaptionView.alpha = hide ? 0.01 : 1.0;
+}
+
+- (void)attachToPlayerVC:(YTPlayerViewController *)playerVC {
+    if (!playerVC) return;
+    self.activePlayerVC = playerVC;
+    [self ensureOverlayOnPlayerVC:playerVC];
+    [self applyNativeCaptionVisibility];
+
+    NSString *vid = playerVC.contentVideoID;
+    if (!vid.length || [vid isEqualToString:self.currentVideoID]) return;
+
+    self.currentVideoID = vid;
+    self.generationToken += 1;
+    self.currentCues = nil;
+    self.lastSpokenCueIdx = -1;
+    self.lastVideoTime = -1;
+    self.lastLiveEnText = nil;
+    [self stopDubbing];
+    [self.overlayView updateWithVi:@"" en:@""];
+
+    if (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) {
+        [self loadSubtitlesForPlayerVC:playerVC];
+    }
+}
+
+- (nullable NSString *)extractEnglishBaseUrlFromPlayerVC:(YTPlayerViewController *)playerVC {
+    @try {
+        id resp = playerVC.playerResponse;
+        id playerData = [resp respondsToSelector:@selector(playerData)] ? [resp playerData] : resp;
+        if (!playerData) return nil;
+
+        id captions = [playerData valueForKey:@"captions"];
+        id renderer = [captions valueForKey:@"playerCaptionsTracklistRenderer"];
+        NSArray *tracks = nil;
+        @try {
+            tracks = [renderer valueForKey:@"captionTracksArray"];
+        } @catch (NSException *e) {
+            tracks = [renderer valueForKey:@"captionTracks"];
+        }
+        if (![tracks isKindOfClass:[NSArray class]] || !tracks.count) return nil;
+
+        id bestTrack = nil;
+        for (id track in tracks) {
+            NSString *lang = [[track valueForKey:@"languageCode"] description];
+            if (![[lang lowercaseString] hasPrefix:@"en"]) continue;
+            NSString *kind = nil;
+            @try { kind = [track valueForKey:@"kind"]; } @catch (NSException *e) {}
+            if (![kind isEqualToString:@"asr"]) {
+                bestTrack = track;
+                break;
+            }
+            if (!bestTrack) bestTrack = track;
+        }
+        if (!bestTrack) return nil;
+
+        NSString *baseUrl = nil;
+        @try { baseUrl = [bestTrack valueForKey:@"baseURL"]; } @catch (NSException *e) {}
+        if (!baseUrl.length) {
+            @try { baseUrl = [bestTrack valueForKey:@"baseUrl"]; } @catch (NSException *e) {}
+        }
+        return baseUrl;
+    } @catch (NSException *e) {
+        return nil;
+    }
+}
+
+- (void)loadSubtitlesForPlayerVC:(YTPlayerViewController *)playerVC {
+    NSString *vid = playerVC.contentVideoID;
+    if (!vid.length) return;
+
+    NSArray<ViSubCue *> *cached = self.videoCueCache[vid];
+    if (cached.count > 0) {
+        self.currentCues = cached;
+        return;
+    }
+
+    NSString *baseUrl = [self extractEnglishBaseUrlFromPlayerVC:playerVC];
+    if (!baseUrl.length) return;
+
+    NSString *json3UrlStr = [baseUrl containsString:@"fmt="] ? baseUrl : [baseUrl stringByAppendingString:@"&fmt=json3"];
+    NSURL *url = [NSURL URLWithString:json3UrlStr];
+    if (!url) return;
+
+    NSUInteger token = self.generationToken;
+    __weak typeof(self) weakSelf = self;
+
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error || !data.length) return;
+        NSArray<ViSubCue *> *cues = ViSubParseAndMergeJson3(data);
+        if (!cues.count) return;
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || token != strongSelf.generationToken || ![vid isEqualToString:strongSelf.currentVideoID]) return;
+            strongSelf.currentCues = cues;
+            [strongSelf translateCuesProgressively:cues videoID:vid token:token];
+        });
+    }] resume];
+}
+
+- (void)translateCuesProgressively:(NSArray<ViSubCue *> *)cues videoID:(NSString *)vid token:(NSUInteger)token {
+    const NSUInteger batchSize = 10;
+    NSInteger activeIdx = MAX(0, ViSubFindCueIndex(cues, MAX(0.0, self.lastVideoTime)));
+    NSUInteger startBatch = (NSUInteger)activeIdx / batchSize;
+
+    NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
+    for (NSUInteger off = startBatch * batchSize; off < cues.count; off += batchSize) {
+        [offsets addObject:@(off)];
+    }
+    for (NSUInteger off = 0; off < startBatch * batchSize; off += batchSize) {
+        [offsets addObject:@(off)];
+    }
+
+    [self translateNextOffsetInList:offsets index:0 cues:cues videoID:vid token:token batchSize:batchSize];
+}
+
+- (void)translateNextOffsetInList:(NSArray<NSNumber *> *)offsets
+                            index:(NSUInteger)listIdx
+                             cues:(NSArray<ViSubCue *> *)cues
+                          videoID:(NSString *)vid
+                            token:(NSUInteger)token
+                        batchSize:(NSUInteger)batchSize {
+    if (token != self.generationToken || ![vid isEqualToString:self.currentVideoID]) return;
+    if (listIdx >= offsets.count) {
+        self.videoCueCache[vid] = cues;
+        return;
+    }
+
+    NSUInteger offset = offsets[listIdx].unsignedIntegerValue;
+    NSUInteger len = MIN(batchSize, cues.count - offset);
+    NSMutableArray<NSString *> *batchTexts = [NSMutableArray arrayWithCapacity:len];
+    for (NSUInteger i = 0; i < len; i++) {
+        [batchTexts addObject:cues[offset + i].enText];
+    }
+
+    __weak typeof(self) weakSelf = self;
+    ViSubTranslateBatch(batchTexts, ^(NSArray<NSString *> * _Nullable translated) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || token != strongSelf.generationToken) return;
+            if (translated.count == len) {
+                for (NSUInteger i = 0; i < len; i++) {
+                    cues[offset + i].viText = translated[i];
+                }
+            }
+            [strongSelf translateNextOffsetInList:offsets index:listIdx + 1 cues:cues videoID:vid token:token batchSize:batchSize];
+        });
+    });
+}
+
+#pragma mark - Live Caption Fallback (Khi video dùng pot token)
+
+static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *outArr) {
+    if (!view || view.hidden) return;
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *t = ((UILabel *)view).text;
+        if (t.length) [outArr addObject:t];
+    } else if ([view isKindOfClass:[UITextView class]]) {
+        NSString *t = ((UITextView *)view).text;
+        if (t.length) [outArr addObject:t];
+    }
+    for (UIView *sub in view.subviews) {
+        ViSubCollectLabelsText(sub, outArr);
+    }
+}
+
+- (void)handleLiveCaptionView:(UIView *)captionView {
+    self.nativeCaptionView = captionView;
+    [self applyNativeCaptionVisibility];
+
+    if (self.currentCues.count > 0) return;
+    if (!ViSubBool(kPrefSubEnabled) && !ViSubBool(kPrefDubEnabled)) return;
+
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    ViSubCollectLabelsText(captionView, lines);
+    NSString *enText = ViSubDecodeEntities([lines componentsJoinedByString:@" "]);
+    if (!enText.length || [enText isEqualToString:self.lastLiveEnText]) return;
+    self.lastLiveEnText = enText;
+
+    NSString *cachedVi = self.livePhraseCache[enText];
+    if (cachedVi.length) {
+        [self.overlayView updateWithVi:cachedVi en:enText];
+        if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking) {
+            [self speakText:cachedVi duration:3.0];
+        }
+        return;
+    }
+
+    NSUInteger token = self.generationToken;
+    __weak typeof(self) weakSelf = self;
+    ViSubTranslateBatch(@[enText], ^(NSArray<NSString *> * _Nullable translated) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || token != strongSelf.generationToken || strongSelf.currentCues.count > 0) return;
+            NSString *vi = translated.firstObject;
+            if (!vi.length) return;
+            strongSelf.livePhraseCache[enText] = vi;
+            if ([strongSelf.lastLiveEnText isEqualToString:enText]) {
+                [strongSelf.overlayView updateWithVi:vi en:enText];
+                if (ViSubBool(kPrefDubEnabled) && !strongSelf.isSpeaking) {
+                    [strongSelf speakText:vi duration:3.0];
+                }
+            }
+        });
+    });
+}
+
+#pragma mark - Time Sync & Dubbing
+
+- (void)onVideoTimeChanged:(NSTimeInterval)timeSec {
+    if (self.lastVideoTime >= 0 && fabs(timeSec - self.lastVideoTime) > 1.5) {
+        [self onSeek];
+    }
+    self.lastVideoTime = timeSec;
+
+    if (!self.currentCues.count) return;
+
+    NSInteger idx = ViSubFindCueIndex(self.currentCues, timeSec);
+    if (idx < 0) {
+        [self.overlayView updateWithVi:@"" en:@""];
+        if (!self.isSpeaking && self.didMuteOriginal) {
+            [self setOriginalAudioDucking:NO];
+        }
+        return;
+    }
+
+    ViSubCue *cue = self.currentCues[idx];
+    [self.overlayView updateWithVi:(cue.viText.length ? cue.viText : @"...") en:cue.enText];
+
+    if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking && idx != self.lastSpokenCueIdx && cue.viText.length > 0) {
+        self.lastSpokenCueIdx = idx;
+        [self speakText:cue.viText duration:(cue.endSec - cue.startSec)];
+    }
+}
+
+- (void)onSeek {
+    [self stopDubbing];
+    self.lastSpokenCueIdx = -1;
+}
+
+- (void)setOriginalAudioDucking:(BOOL)duck {
+    YTSingleVideoController *video = self.activePlayerVC.activeVideo;
+    if (!video) return;
+
+    if (!ViSubBool(kPrefMuteOriginal)) {
+        if (self.didMuteOriginal) {
+            if ([video respondsToSelector:@selector(setVolume:)]) [video setVolume:1.0f];
+            if ([video respondsToSelector:@selector(setMuted:)]) [video setMuted:NO];
+            self.didMuteOriginal = NO;
+        }
+        return;
+    }
+
+    if (duck && !self.didMuteOriginal) {
+        if ([video respondsToSelector:@selector(setVolume:)]) {
+            [video setVolume:0.18f];
+        } else if ([video respondsToSelector:@selector(setMuted:)]) {
+            [video setMuted:YES];
+        }
+        self.didMuteOriginal = YES;
+    } else if (!duck && self.didMuteOriginal) {
+        if ([video respondsToSelector:@selector(setVolume:)]) {
+            [video setVolume:1.0f];
+        }
+        if ([video respondsToSelector:@selector(setMuted:)]) {
+            [video setMuted:NO];
+        }
+        self.didMuteOriginal = NO;
+    }
+}
+
+- (void)stopDubbing {
+    self.speakToken += 1;
+    self.isSpeaking = NO;
+    [self.pendingAudioChunks removeAllObjects];
+
+    if (self.synthesizer.isSpeaking) {
+        [self.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    }
+    if (self.audioPlayer) {
+        [self.audioPlayer stop];
+        self.audioPlayer = nil;
+    }
+    [self setOriginalAudioDucking:NO];
+}
+
+- (void)speakText:(NSString *)text duration:(NSTimeInterval)duration {
+    if (!text.length) return;
+    self.speakToken += 1;
+    NSUInteger token = self.speakToken;
+    self.isSpeaking = YES;
+
+    double baseRate = MAX(0.8, MIN(1.7, ViSubDouble(kPrefDubRate)));
+    double est1x = (double)text.length / 14.5;
+    double needed = est1x / MAX(0.8, duration - 0.15);
+    double adapted = MAX(baseRate, MIN(needed, baseRate + 0.35));
+    self.activeSpeakRate = MAX(0.8, MIN(1.7, adapted));
+
+    [self setOriginalAudioDucking:YES];
+
+    NSArray<NSString *> *chunks = ViSubSplitTextForTts(text, 180);
+    [self.pendingAudioChunks removeAllObjects];
+    [self.pendingAudioChunks addObjectsFromArray:chunks];
+
+    if (ViSubBool(kPrefDubUseGoogle)) {
+        [self playNextGoogleTtsChunkWithToken:token];
+    } else {
+        [self speakNextIosChunkWithToken:token];
+    }
+}
+
+- (void)speakNextIosChunkWithToken:(NSUInteger)token {
+    if (token != self.speakToken || !self.pendingAudioChunks.count) {
+        [self finishCurrentSpeechIfMatchingToken:token];
+        return;
+    }
+
+    NSString *chunk = self.pendingAudioChunks.firstObject;
+    [self.pendingAudioChunks removeObjectAtIndex:0];
+
+    AVSpeechUtterance *utt = [AVSpeechUtterance speechUtteranceWithString:chunk];
+    AVSpeechSynthesisVoice *viVoice = [AVSpeechSynthesisVoice voiceWithLanguage:@"vi-VN"];
+    if (viVoice) utt.voice = viVoice;
+
+    // Quy đổi rate người dùng (1.0 = chuẩn AVSpeechUtteranceDefaultSpeechRate ~0.5)
+    float avRate = (float)(AVSpeechUtteranceDefaultSpeechRate * self.activeSpeakRate);
+    utt.rate = MAX(AVSpeechUtteranceMinimumSpeechRate, MIN(AVSpeechUtteranceMaximumSpeechRate, avRate));
+    utt.volume = 1.0f;
+
+    [self.synthesizer speakUtterance:utt];
+}
+
+- (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token {
+    if (token != self.speakToken || !self.pendingAudioChunks.count) {
+        [self finishCurrentSpeechIfMatchingToken:token];
+        return;
+    }
+
+    NSString *chunk = self.pendingAudioChunks.firstObject;
+    [self.pendingAudioChunks removeObjectAtIndex:0];
+
+    NSString *encoded = [chunk stringByAddingPercentEncodingWithAllowedCharacters:[NSCharacterSet URLQueryAllowedCharacterSet]];
+    NSString *urlStr = [NSString stringWithFormat:@"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=%@", encoded ?: @""];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        [self speakNextIosChunkWithToken:token];
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf || token != strongSelf.speakToken) return;
+
+            if (error || !data.length) {
+                // Fallback sang giọng iOS nếu Google TTS tạm thời lỗi
+                [strongSelf.pendingAudioChunks insertObject:chunk atIndex:0];
+                [strongSelf speakNextIosChunkWithToken:token];
+                return;
+            }
+
+            NSError *audioErr = nil;
+            AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:data error:&audioErr];
+            if (audioErr || !player) {
+                [strongSelf.pendingAudioChunks insertObject:chunk atIndex:0];
+                [strongSelf speakNextIosChunkWithToken:token];
+                return;
+            }
+
+            player.delegate = strongSelf;
+            player.enableRate = YES;
+            player.rate = (float)strongSelf.activeSpeakRate;
+            player.volume = 1.0f;
+            strongSelf.audioPlayer = player;
+            [player prepareToPlay];
+            [player play];
+        });
+    }] resume];
+}
+
+- (void)finishCurrentSpeechIfMatchingToken:(NSUInteger)token {
+    if (token != self.speakToken) return;
+    self.isSpeaking = NO;
+
+    NSInteger nextIdx = ViSubFindCueIndex(self.currentCues, self.lastVideoTime);
+    if (!ViSubBool(kPrefDubEnabled) || nextIdx < 0 || nextIdx == self.lastSpokenCueIdx) {
+        [self setOriginalAudioDucking:NO];
+    }
+}
+
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.isSpeaking) return;
+        if (self.pendingAudioChunks.count > 0) {
+            [self speakNextIosChunkWithToken:self.speakToken];
+        } else {
+            [self finishCurrentSpeechIfMatchingToken:self.speakToken];
+        }
+    });
+}
+
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.isSpeaking) return;
+        if (self.pendingAudioChunks.count > 0) {
+            [self playNextGoogleTtsChunkWithToken:self.speakToken];
+        } else {
+            [self finishCurrentSpeechIfMatchingToken:self.speakToken];
+        }
+    });
+}
+
+@end
+
+#pragma mark - YouTube Hooks
+
+%hook YTPlayerViewController
+
+- (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2 {
+    %orig;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[ViSubManager shared] attachToPlayerVC:self];
+    });
+}
+
+- (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
+    %orig;
+    [[ViSubManager shared] attachToPlayerVC:self];
+    [[ViSubManager shared] onVideoTimeChanged:time.time];
+}
+
+- (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
+    %orig;
+    [[ViSubManager shared] attachToPlayerVC:self];
+    [[ViSubManager shared] onVideoTimeChanged:time.time];
+}
+
+- (void)pause {
+    %orig;
+    [[ViSubManager shared] stopDubbing];
+}
+
+%end
+
+%hook YTMainAppControlsOverlayView
+
+- (void)setOverlayVisible:(BOOL)visible {
+    %orig;
+    [[NSNotificationCenter defaultCenter] postNotificationName:kViSubControlsNotification object:@(visible)];
+}
+
+%end
+
+%hook YTCaptionViewController
+
+- (void)viewDidLayoutSubviews {
+    %orig;
+    UIView *cv = [self respondsToSelector:@selector(captionView)] ? [self captionView] : self.view;
+    [[ViSubManager shared] handleLiveCaptionView:cv];
+}
+
+%end
+
+#pragma mark - YouTube Settings Integration
+
+%hook YTSettingsGroupData
+
++ (NSMutableArray<NSNumber *> *)tweaks {
+    NSMutableArray<NSNumber *> *tweaks = %orig;
+    if (![tweaks containsObject:@(ViSubSection)]) {
+        [tweaks addObject:@(ViSubSection)];
+    }
+    return tweaks;
+}
+
+%end
+
+%hook YTAppSettingsPresentationData
+
++ (NSArray<NSNumber *> *)settingsCategoryOrder {
+    NSArray<NSNumber *> *order = %orig;
+    if ([order containsObject:@(ViSubSection)]) return order;
+    NSMutableArray<NSNumber *> *mutableOrder = [order mutableCopy];
+    NSUInteger insertIndex = [order indexOfObject:@(1)];
+    if (insertIndex != NSNotFound) {
+        [mutableOrder insertObject:@(ViSubSection) atIndex:insertIndex + 1];
+    } else {
+        [mutableOrder addObject:@(ViSubSection)];
+    }
+    return mutableOrder;
+}
+
+%end
+
+%hook YTSettingsSectionItemManager
+
+- (void)updateSectionForCategory:(NSUInteger)category withEntry:(id)entry {
+    if (category != ViSubSection) {
+        %orig;
+        return;
+    }
+
+    Class ItemClass = %c(YTSettingsSectionItem);
+    Class PickerClass = %c(YTSettingsPickerViewController);
+    YTSettingsViewController *settingsVC = [self valueForKey:@"_settingsViewControllerDelegate"];
+    if (!ItemClass || !settingsVC) return;
+
+    YTSettingsSectionItem *(^makeSwitch)(NSString *, NSString *, NSString *) = ^YTSettingsSectionItem *(NSString *title, NSString *desc, NSString *key) {
+        return [ItemClass switchItemWithTitle:title
+                             titleDescription:desc
+                      accessibilityIdentifier:@"ViSubSettingsItem"
+                                     switchOn:ViSubBool(key)
+                                  switchBlock:^BOOL(YTSettingsCell *cell, BOOL enabled) {
+            ViSubSetBool(enabled, key);
+            [[ViSubManager shared].overlayView refreshAppearance];
+            [[ViSubManager shared] applyNativeCaptionVisibility];
+            if ([key isEqualToString:kPrefDubEnabled] && !enabled) {
+                [[ViSubManager shared] stopDubbing];
+            }
+            return YES;
+        }
+                                settingItemId:0];
+    };
+
+    NSMutableArray<YTSettingsSectionItem *> *items = [NSMutableArray array];
+
+    [items addObject:makeSwitch(@"Bật phụ đề Tiếng Việt", @"Hiển thị phụ đề Tiếng Việt ngay trên trình phát YouTube", kPrefSubEnabled)];
+    [items addObject:makeSwitch(@"Chế độ song ngữ (Việt + Anh)", @"Hiển thị cả câu Tiếng Việt và câu Tiếng Anh bên dưới", kPrefBilingual)];
+    [items addObject:makeSwitch(@"Ẩn phụ đề gốc của YouTube", @"Ẩn phụ đề tiếng Anh gốc để tránh bị chồng chữ", kPrefHideNative)];
+
+    YTSettingsSectionItem *fontItem = [ItemClass itemWithTitle:@"Cỡ chữ phụ đề Tiếng Việt"
+                                              titleDescription:nil
+                                       accessibilityIdentifier:@"ViSubSettingsItem"
+                                               detailTextBlock:^NSString *{
+        return [NSString stringWithFormat:@"%ld pt", (long)ViSubInt(kPrefFontSize)];
+    }
+                                                   selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger idx) {
+        NSArray<NSNumber *> *sizes = @[@15, @18, @21, @25];
+        NSArray<NSString *> *labels = @[@"Nhỏ (15 pt)", @"Vừa (18 pt)", @"Lớn (21 pt)", @"Rất lớn (25 pt)"];
+        NSMutableArray *rows = [NSMutableArray array];
+        NSUInteger selected = 1;
+        for (NSUInteger i = 0; i < sizes.count; i++) {
+            if (sizes[i].integerValue == ViSubInt(kPrefFontSize)) selected = i;
+            [rows addObject:[ItemClass checkmarkItemWithTitle:labels[i] titleDescription:nil selectBlock:^BOOL(YTSettingsCell *c, NSUInteger rIdx) {
+                ViSubSetInt(sizes[i].integerValue, kPrefFontSize);
+                [[ViSubManager shared].overlayView refreshAppearance];
+                [settingsVC reloadData];
+                return YES;
+            }]];
+        }
+        UIViewController *picker = [[PickerClass alloc] initWithNavTitle:@"Cỡ chữ phụ đề" pickerSectionTitle:nil rows:rows selectedItemIndex:selected parentResponder:[self parentResponder]];
+        [settingsVC pushViewController:picker];
+        return YES;
+    }];
+    [items addObject:fontItem];
+
+    [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt", @"Tự động đọc phụ đề Tiếng Việt khi phát video", kPrefDubEnabled)];
+    [items addObject:makeSwitch(@"Dùng giọng Google Tiếng Việt", @"Tắt để dùng giọng iOS gốc (nhanh, mượt hơn); Bật để dùng giọng Google TTS", kPrefDubUseGoogle)];
+    [items addObject:makeSwitch(@"Giảm/tắt tiếng gốc khi lồng tiếng", @"Hạ âm lượng video gốc khi giọng Tiếng Việt đang đọc", kPrefMuteOriginal)];
+
+    YTSettingsSectionItem *rateItem = [ItemClass itemWithTitle:@"Tốc độ đọc lồng tiếng"
+                                              titleDescription:nil
+                                       accessibilityIdentifier:@"ViSubSettingsItem"
+                                               detailTextBlock:^NSString *{
+        return [NSString stringWithFormat:@"%.2gx", ViSubDouble(kPrefDubRate)];
+    }
+                                                   selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger idx) {
+        NSArray<NSNumber *> *rates = @[@0.95, @1.0, @1.15, @1.3, @1.5];
+        NSArray<NSString *> *labels = @[@"0.95×", @"1.0× (Chuẩn)", @"1.15× (Khuyên dùng)", @"1.3×", @"1.5×"];
+        NSMutableArray *rows = [NSMutableArray array];
+        NSUInteger selected = 2;
+        for (NSUInteger i = 0; i < rates.count; i++) {
+            if (fabs(rates[i].doubleValue - ViSubDouble(kPrefDubRate)) < 0.03) selected = i;
+            [rows addObject:[ItemClass checkmarkItemWithTitle:labels[i] titleDescription:nil selectBlock:^BOOL(YTSettingsCell *c, NSUInteger rIdx) {
+                ViSubSetDouble(rates[i].doubleValue, kPrefDubRate);
+                [settingsVC reloadData];
+                return YES;
+            }]];
+        }
+        UIViewController *picker = [[PickerClass alloc] initWithNavTitle:@"Tốc độ đọc" pickerSectionTitle:nil rows:rows selectedItemIndex:selected parentResponder:[self parentResponder]];
+        [settingsVC pushViewController:picker];
+        return YES;
+    }];
+    [items addObject:rateItem];
+
+    BOOL isNew = [settingsVC respondsToSelector:@selector(setSectionItems:forCategory:title:icon:titleDescription:headerHidden:)];
+    if (isNew) {
+        [settingsVC setSectionItems:items forCategory:ViSubSection title:@"ViSub (Tiếng Việt)" icon:nil titleDescription:nil headerHidden:NO];
+    } else {
+        [settingsVC setSectionItems:items forCategory:ViSubSection title:@"ViSub (Tiếng Việt)" titleDescription:nil headerHidden:NO];
+    }
+}
+
+%end
+
+%ctor {
+    ViSubInitDefaults();
+}
