@@ -732,7 +732,8 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
 #pragma mark - Fast Watch vs Shorts Check
 
-static BOOL ViSubQuickMaybeWatch(YTPlayerViewController *vc) {
+// Chỉ trả về YES khi chắc chắn 100% là trình phát chính -> 0 dispatch_async trên Shorts
+static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     if (!vc) return NO;
     NSNumber *cached = objc_getAssociatedObject(vc, kViSubIsWatchKey);
     if (cached != nil) return cached.boolValue;
@@ -746,20 +747,18 @@ static BOOL ViSubQuickMaybeWatch(YTPlayerViewController *vc) {
         }
     }
 
-    if (vc.isViewLoaded && vc.view) {
-        if (![vc.view respondsToSelector:@selector(overlayView)]) {
-            objc_setAssociatedObject(vc, kViSubIsWatchKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return NO;
-        }
-        UIView *ov = [(YTPlayerView *)vc.view overlayView];
-        if (ov) {
-            Class watchOverlayClass = %c(YTMainAppVideoPlayerOverlayView);
-            BOOL isWatch = (watchOverlayClass && [ov isKindOfClass:watchOverlayClass]);
-            objc_setAssociatedObject(vc, kViSubIsWatchKey, @(isWatch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return isWatch;
-        }
+    if (!vc.isViewLoaded || !vc.view) return NO;
+    if (![vc.view respondsToSelector:@selector(overlayView)]) {
+        objc_setAssociatedObject(vc, kViSubIsWatchKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return NO;
     }
-    return YES;
+    UIView *ov = [(YTPlayerView *)vc.view overlayView];
+    if (!ov) return NO;
+
+    Class watchOverlayClass = %c(YTMainAppVideoPlayerOverlayView);
+    BOOL isWatch = (watchOverlayClass && [ov isKindOfClass:watchOverlayClass]);
+    objc_setAssociatedObject(vc, kViSubIsWatchKey, @(isWatch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return isWatch;
 }
 
 #pragma mark - ViSub Core Manager (Subtitles + Dubbing)
@@ -835,13 +834,7 @@ static BOOL ViSubQuickMaybeWatch(YTPlayerViewController *vc) {
 }
 
 - (BOOL)isMainWatchPlayerVC:(YTPlayerViewController *)playerVC {
-    if (!playerVC || !playerVC.isViewLoaded || !playerVC.view) return NO;
-    if (![playerVC.view respondsToSelector:@selector(overlayView)]) return NO;
-    UIView *ov = [(YTPlayerView *)playerVC.view overlayView];
-    Class watchOverlayClass = %c(YTMainAppVideoPlayerOverlayView);
-    BOOL isWatch = (watchOverlayClass && ov && [ov isKindOfClass:watchOverlayClass]);
-    objc_setAssociatedObject(playerVC, kViSubIsWatchKey, @(isWatch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    return isWatch;
+    return ViSubIsConfirmedWatchPlayer(playerVC);
 }
 
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
@@ -909,13 +902,13 @@ static BOOL ViSubQuickMaybeWatch(YTPlayerViewController *vc) {
 
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC {
     if (![self isMainWatchPlayerVC:playerVC]) return;
-    BOOL wasInactiveOrDifferent = (self.activePlayerVC == nil);
+    BOOL wasInactive = (self.activePlayerVC == nil);
     self.activePlayerVC = playerVC;
     [self ensureOverlayOnPlayerVC:playerVC];
     [self applyNativeCaptionVisibility];
 
     NSString *vid = playerVC.contentVideoID;
-    if (!vid.length || (!wasInactiveOrDifferent && [vid isEqualToString:self.currentVideoID])) return;
+    if (!vid.length || (!wasInactive && [vid isEqualToString:self.currentVideoID])) return;
 
     self.currentVideoID = vid;
     self.generationToken += 1;
@@ -930,7 +923,7 @@ static BOOL ViSubQuickMaybeWatch(YTPlayerViewController *vc) {
     [self stopDubbing];
     [self.overlayView updateWithVi:@"" en:@""];
 
-    // Tự động bật luôn lồng tiếng mỗi khi bấm vào một clip YouTube mới
+    // Tự động bật luôn tính năng lồng tiếng mỗi khi bấm vào một clip YouTube
     ViSubSetBool(YES, kPrefDubEnabled);
     [self.overlayView refreshAppearance];
 
@@ -1184,7 +1177,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             strongSelf.livePhraseCache[enText] = vi;
             if ([strongSelf.lastLiveEnText isEqualToString:enText]) {
                 [strongSelf.overlayView updateWithVi:vi en:enText];
-                if (ViSubBool(kPrefDubEnabled) && !strongSelf.isSpeaking) {
+                if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking) {
                     [strongSelf speakText:vi duration:3.0];
                 }
             }
@@ -1435,7 +1428,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2 {
     %orig;
-    if (!ViSubQuickMaybeWatch(self)) return;
+    if (!ViSubIsConfirmedWatchPlayer(self)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         [[ViSubManager shared] attachToPlayerVC:self];
     });
@@ -1443,7 +1436,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)singleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
-    if (!ViSubQuickMaybeWatch(self)) return;
+    if (!ViSubIsConfirmedWatchPlayer(self)) return;
 
     NSTimeInterval t = time ? time.time : 0.0;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1454,7 +1447,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)potentiallyMutatedSingleVideo:(YTSingleVideoController *)video currentVideoTimeDidChange:(YTSingleVideoTime *)time {
     %orig;
-    if (!ViSubQuickMaybeWatch(self)) return;
+    if (!ViSubIsConfirmedWatchPlayer(self)) return;
 
     NSTimeInterval t = time ? time.time : 0.0;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1468,7 +1461,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     NSNumber *isWatch = objc_getAssociatedObject(self, kViSubIsWatchKey);
     if (!isWatch || !isWatch.boolValue) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([[ViSubManager shared] isMainWatchPlayerVC:self] && [ViSubManager shared].activePlayerVC == self) {
+        if ([ViSubManager shared].activePlayerVC == self) {
             [ViSubManager shared].userPausedVideo = YES;
             [[ViSubManager shared] setDubbingEnabledFromPlayerControl:NO];
         }
@@ -1480,7 +1473,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     NSNumber *isWatch = objc_getAssociatedObject(self, kViSubIsWatchKey);
     if (!isWatch || !isWatch.boolValue) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([[ViSubManager shared] isMainWatchPlayerVC:self] && [ViSubManager shared].activePlayerVC == self && [ViSubManager shared].userPausedVideo) {
+        if ([ViSubManager shared].activePlayerVC == self && [ViSubManager shared].userPausedVideo) {
             [ViSubManager shared].userPausedVideo = NO;
             [[ViSubManager shared] setDubbingEnabledFromPlayerControl:YES];
         }
@@ -1513,6 +1506,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 - (void)setOverlayVisible:(BOOL)visible {
     %orig;
+    if (!gActiveViSubOverlay || !gActiveViSubOverlay.window) return;
     [[NSNotificationCenter defaultCenter] postNotificationName:kViSubControlsNotification object:@(visible)];
 }
 
@@ -1524,7 +1518,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     %orig;
     if (!ViSubBool(kPrefSubEnabled) && !ViSubBool(kPrefDubEnabled)) return;
     YTPlayerViewController *activeVC = [ViSubManager shared].activePlayerVC;
-    if (!activeVC || !activeVC.isViewLoaded) return;
+    if (!activeVC || !activeVC.isViewLoaded || !activeVC.view.window) return;
     UIView *cv = [self respondsToSelector:@selector(captionView)] ? [self captionView] : self.view;
     if (!cv || ![cv isDescendantOfView:activeVC.view]) return;
     dispatch_async(dispatch_get_main_queue(), ^{
