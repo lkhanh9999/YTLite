@@ -22,6 +22,9 @@ static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
 @property (nonatomic, readonly) UIView *overlayView;
 @end
 
+@interface YTReelWatchHeaderView : UIView
+@end
+
 @interface YTPlayerViewController : UIViewController
 @property (nonatomic, readonly) NSString *contentVideoID;
 @property (nonatomic, readonly) id playerResponse;
@@ -129,7 +132,7 @@ static void ViSubInitDefaults(void) {
         kPrefBilingual: @YES,
         kPrefHideNative: @YES,
         kPrefFontSize: @(18),
-        kPrefDubEnabled: @YES,
+        kPrefDubEnabled: @NO,
         kPrefDubUseGoogle: @YES,
         kPrefDubRate: @(1.15),
         kPrefMuteOriginal: @YES,
@@ -732,7 +735,6 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
 #pragma mark - Fast Watch vs Shorts Check
 
-// Chỉ trả về YES khi chắc chắn 100% là trình phát chính -> 0 dispatch_async trên Shorts
 static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     if (!vc) return NO;
     NSNumber *cached = objc_getAssociatedObject(vc, kViSubIsWatchKey);
@@ -799,6 +801,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)onSeek;
 - (void)stopDubbing;
 - (void)setDubbingEnabledFromPlayerControl:(BOOL)enabled;
+- (void)onMiniplayerClosed;
 - (void)handleLiveCaptionView:(UIView *)captionView;
 - (void)speakText:(NSString *)text duration:(NSTimeInterval)duration;
 - (void)setOriginalAudioDucking:(BOOL)duck;
@@ -923,13 +926,24 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     [self stopDubbing];
     [self.overlayView updateWithVi:@"" en:@""];
 
-    // Tự động bật luôn tính năng lồng tiếng mỗi khi bấm vào một clip YouTube
-    ViSubSetBool(YES, kPrefDubEnabled);
+    // Vô hiệu hóa tự động lồng tiếng khi mở clip bất kỳ (chỉ bật khi người dùng tự bấm loa hoặc bấm Play)
+    ViSubSetBool(NO, kPrefDubEnabled);
     [self.overlayView refreshAppearance];
 
     if (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) {
         [self loadSubtitlesForPlayerVC:playerVC];
     }
+}
+
+- (void)onMiniplayerClosed {
+    self.generationToken += 1;
+    self.userPausedVideo = NO;
+    self.currentVideoID = nil;
+    self.currentCues = nil;
+    self.activePlayerVC = nil;
+    ViSubSetBool(NO, kPrefDubEnabled);
+    [self stopDubbing];
+    [self.overlayView refreshAppearance];
 }
 
 - (void)setDubbingEnabledFromPlayerControl:(BOOL)enabled {
@@ -1177,7 +1191,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             strongSelf.livePhraseCache[enText] = vi;
             if ([strongSelf.lastLiveEnText isEqualToString:enText]) {
                 [strongSelf.overlayView updateWithVi:vi en:enText];
-                if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking) {
+                if (ViSubBool(kPrefDubEnabled) && !strongSelf.isSpeaking) {
                     [strongSelf speakText:vi duration:3.0];
                 }
             }
@@ -1422,6 +1436,66 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     return %orig;
 }
 
+// Khi bấm dấu X đóng cửa sổ thu nhỏ (hoặc đóng trình phát), YTPlayerView rời khỏi window -> tắt luôn lồng tiếng
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    %orig;
+    if (!newWindow) {
+        ViSubOverlayView *viSub = gActiveViSubOverlay;
+        if (viSub && viSub.superview == self) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [[ViSubManager shared] onMiniplayerClosed];
+            });
+        }
+    }
+}
+
+%end
+
+// Khôi phục phần tên tác giả + tiêu đề Shorts bị tụt xuống sau thanh Tab đáy
+%hook YTReelWatchHeaderView
+
+- (void)layoutSubviews {
+    %orig;
+    if (!self.window || !self.superview || self.bounds.size.height <= 0) return;
+
+    CGRect rawFrame = CGRectMake(
+        self.center.x - self.bounds.size.width * 0.5,
+        self.center.y - self.bounds.size.height * 0.5,
+        self.bounds.size.width,
+        self.bounds.size.height
+    );
+    CGRect inWin = [self.superview convertRect:rawFrame toView:self.window];
+    CGFloat safeLimitY = self.window.bounds.size.height - self.window.safeAreaInsets.bottom - 58.0;
+    CGFloat overflow = CGRectGetMaxY(inWin) - safeLimitY;
+
+    if (overflow > 2.0) {
+        CGFloat shift = MIN(48.0, overflow);
+        self.transform = CGAffineTransformMakeTranslation(0, -shift);
+    } else if (!CGAffineTransformIsIdentity(self.transform)) {
+        self.transform = CGAffineTransformIdentity;
+    }
+}
+
+%end
+
+// Chặn thông báo "Rất tiếc vì YouTube đã thoát đột ngột vào lần trước" sau khi crash
+%hook YTHUDMessageView
+
+- (id)initWithMessage:(id)message dismissHandler:(id)handler {
+    @try {
+        NSString *text = @"";
+        if ([message respondsToSelector:@selector(valueForKey:)]) {
+            id t = nil;
+            @try { t = [message valueForKey:@"text"]; } @catch (NSException *e) {}
+            text = [NSString stringWithFormat:@"%@ %@", t ?: @"", [message description] ?: @""].lowercaseString;
+        }
+        if ([text containsString:@"đột ngột"] || [text containsString:@"unexpectedly"] || [text containsString:@"crashed"]) {
+            return nil;
+        }
+    } @catch (NSException *e) {}
+    return %orig;
+}
+
 %end
 
 %hook YTPlayerViewController
@@ -1495,8 +1569,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 - (void)didPressPlay:(id)arg1 {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [ViSubManager shared].userPausedVideo = NO;
-        [[ViSubManager shared] setDubbingEnabledFromPlayerControl:YES];
+        if ([ViSubManager shared].userPausedVideo) {
+            [ViSubManager shared].userPausedVideo = NO;
+            [[ViSubManager shared] setDubbingEnabledFromPlayerControl:YES];
+        }
     });
 }
 
