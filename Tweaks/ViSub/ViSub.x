@@ -234,6 +234,57 @@ static NSString *ViSubDecodeEntities(NSString *input) {
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
+static NSString *ViSubSanitizeTextForDubbing(NSString *viText, NSString * _Nullable enText) {
+    if (!viText.length) return @"";
+
+    if (enText.length) {
+        static NSRegularExpression *enMusicRegex = nil;
+        static dispatch_once_t onceEn;
+        dispatch_once(&onceEn, ^{
+            enMusicRegex = [NSRegularExpression regularExpressionWithPattern:@"(\\[\\s*music\\s*\\]|\\(\\s*music\\s*\\)|[♪♫])"
+                                                                   options:NSRegularExpressionCaseInsensitive
+                                                                     error:nil];
+        });
+        NSString *enStripped = [enMusicRegex stringByReplacingMatchesInString:enText
+                                                                      options:0
+                                                                        range:NSMakeRange(0, enText.length)
+                                                                 withTemplate:@""];
+        NSCharacterSet *alnum = [NSCharacterSet alphanumericCharacterSet];
+        if ([enStripped rangeOfCharacterFromSet:alnum].location == NSNotFound) {
+            return @"";
+        }
+    }
+
+    static NSRegularExpression *viMusicRegex = nil;
+    static dispatch_once_t onceVi;
+    dispatch_once(&onceVi, ^{
+        viMusicRegex = [NSRegularExpression regularExpressionWithPattern:@"(\\[\\s*(?:music|âm\\s*nhạc|nhạc|tiếng\\s*nhạc)\\s*\\]|\\(\\s*(?:music|âm\\s*nhạc|nhạc|tiếng\\s*nhạc)\\s*\\)|[♪♫])"
+                                                               options:NSRegularExpressionCaseInsensitive
+                                                                 error:nil];
+    });
+
+    NSString *cleaned = [viMusicRegex stringByReplacingMatchesInString:viText
+                                                               options:0
+                                                                 range:NSMakeRange(0, viText.length)
+                                                          withTemplate:@" "];
+    while ([cleaned containsString:@"  "]) {
+        cleaned = [cleaned stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    }
+    cleaned = [cleaned stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!cleaned.length) return @"";
+
+    NSCharacterSet *edgeTrim = [NSCharacterSet characterSetWithCharactersInString:@" .,:;!?[]()\"'-"];
+    NSString *bare = [[cleaned stringByTrimmingCharactersInSet:edgeTrim] lowercaseString];
+    if ([bare isEqualToString:@"âm nhạc"] ||
+        [bare isEqualToString:@"nhạc"] ||
+        [bare isEqualToString:@"tiếng nhạc"] ||
+        [bare isEqualToString:@"music"]) {
+        return @"";
+    }
+
+    return cleaned;
+}
+
 static NSArray<ViSubCue *> *ViSubParseAndMergeJson3(NSData *data) {
     if (!data.length) return @[];
     NSError *err = nil;
@@ -1175,7 +1226,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     if (cachedVi.length) {
         [self.overlayView updateWithVi:cachedVi en:enText];
         if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking) {
-            [self speakText:cachedVi duration:3.0];
+            NSString *dubText = ViSubSanitizeTextForDubbing(cachedVi, enText);
+            if (dubText.length > 0) {
+                [self speakText:dubText duration:3.0];
+            }
         }
         return;
     }
@@ -1192,7 +1246,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             if ([strongSelf.lastLiveEnText isEqualToString:enText]) {
                 [strongSelf.overlayView updateWithVi:vi en:enText];
                 if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking) {
-                    [strongSelf speakText:vi duration:3.0];
+                    NSString *dubText = ViSubSanitizeTextForDubbing(vi, enText);
+                    if (dubText.length > 0) {
+                        [strongSelf speakText:dubText duration:3.0];
+                    }
                 }
             }
         });
@@ -1239,7 +1296,12 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
     if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking && idx != self.lastSpokenCueIdx && cue.viText.length > 0) {
         self.lastSpokenCueIdx = idx;
-        [self speakText:cue.viText duration:(cue.endSec - cue.startSec)];
+        NSString *dubText = ViSubSanitizeTextForDubbing(cue.viText, cue.enText);
+        if (dubText.length > 0) {
+            [self speakText:dubText duration:(cue.endSec - cue.startSec)];
+        } else if (self.didMuteOriginal) {
+            [self setOriginalAudioDucking:NO];
+        }
     }
 }
 
