@@ -1191,7 +1191,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             strongSelf.livePhraseCache[enText] = vi;
             if ([strongSelf.lastLiveEnText isEqualToString:enText]) {
                 [strongSelf.overlayView updateWithVi:vi en:enText];
-                if (ViSubBool(kPrefDubEnabled) && !strongSelf.isSpeaking) {
+                if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking) {
                     [strongSelf speakText:vi duration:3.0];
                 }
             }
@@ -1436,7 +1436,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     return %orig;
 }
 
-// Khi bấm dấu X đóng cửa sổ thu nhỏ (hoặc đóng trình phát), YTPlayerView rời khỏi window -> tắt luôn lồng tiếng
 - (void)willMoveToWindow:(UIWindow *)newWindow {
     %orig;
     if (!newWindow) {
@@ -1451,28 +1450,56 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 %end
 
-// Khôi phục phần tên tác giả + tiêu đề Shorts bị tụt xuống sau thanh Tab đáy
+// Khôi phục phần tên tác giả + tiêu đề Shorts ngay từ khung hình đầu tiên
+static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
+    if (!header || !header.window || !header.superview || header.bounds.size.height <= 0) return;
+
+    CGRect rawFrame = CGRectMake(
+        header.center.x - header.bounds.size.width * 0.5,
+        header.center.y - header.bounds.size.height * 0.5,
+        header.bounds.size.width,
+        header.bounds.size.height
+    );
+    CGRect inWin = [header.superview convertRect:rawFrame toView:header.window];
+    CGFloat safeLimitY = header.window.bounds.size.height - header.window.safeAreaInsets.bottom - 58.0;
+    CGFloat overflow = CGRectGetMaxY(inWin) - safeLimitY;
+
+    CGFloat targetTy = (overflow > 2.0) ? -MIN(96.0, overflow) : 0.0;
+    if (fabs(header.transform.ty - targetTy) > 0.5) {
+        header.transform = (targetTy == 0.0)
+            ? CGAffineTransformIdentity
+            : CGAffineTransformMakeTranslation(0, targetTy);
+    }
+}
+
 %hook YTReelWatchHeaderView
 
 - (void)layoutSubviews {
     %orig;
-    if (!self.window || !self.superview || self.bounds.size.height <= 0) return;
+    ViSubUpdateShortsHeaderTransform(self);
+}
 
-    CGRect rawFrame = CGRectMake(
-        self.center.x - self.bounds.size.width * 0.5,
-        self.center.y - self.bounds.size.height * 0.5,
-        self.bounds.size.width,
-        self.bounds.size.height
-    );
-    CGRect inWin = [self.superview convertRect:rawFrame toView:self.window];
-    CGFloat safeLimitY = self.window.bounds.size.height - self.window.safeAreaInsets.bottom - 58.0;
-    CGFloat overflow = CGRectGetMaxY(inWin) - safeLimitY;
+- (void)setFrame:(CGRect)frame {
+    %orig;
+    ViSubUpdateShortsHeaderTransform(self);
+}
 
-    if (overflow > 2.0) {
-        CGFloat shift = MIN(48.0, overflow);
-        self.transform = CGAffineTransformMakeTranslation(0, -shift);
-    } else if (!CGAffineTransformIsIdentity(self.transform)) {
-        self.transform = CGAffineTransformIdentity;
+- (void)setCenter:(CGPoint)center {
+    %orig;
+    ViSubUpdateShortsHeaderTransform(self);
+}
+
+- (void)didMoveToWindow {
+    %orig;
+    ViSubUpdateShortsHeaderTransform(self);
+    if (self.window) {
+        __weak YTReelWatchHeaderView *weakHeader = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ViSubUpdateShortsHeaderTransform(weakHeader);
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            ViSubUpdateShortsHeaderTransform(weakHeader);
+        });
     }
 }
 
