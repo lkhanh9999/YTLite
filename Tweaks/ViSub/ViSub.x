@@ -15,6 +15,7 @@ static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
 @end
 
 @interface YTSingleVideoController : NSObject
+@property (nonatomic, readonly) float playbackRate;
 - (void)setMuted:(BOOL)muted;
 @end
 
@@ -121,7 +122,6 @@ static NSString *const kPrefBilingual = @"ViSub_Bilingual";
 static NSString *const kPrefHideNative = @"ViSub_HideNative";
 static NSString *const kPrefFontSize = @"ViSub_FontSize";
 static NSString *const kPrefDubEnabled = @"ViSub_DubEnabled";
-static NSString *const kPrefDubUseGoogle = @"ViSub_DubUseGoogle_v2";
 static NSString *const kPrefDubRate = @"ViSub_DubRate";
 static NSString *const kPrefMuteOriginal = @"ViSub_MuteOriginal";
 
@@ -133,7 +133,6 @@ static void ViSubInitDefaults(void) {
         kPrefHideNative: @YES,
         kPrefFontSize: @(18),
         kPrefDubEnabled: @NO,
-        kPrefDubUseGoogle: @YES,
         kPrefDubRate: @(1.15),
         kPrefMuteOriginal: @YES,
     }];
@@ -203,12 +202,13 @@ static NSURLRequest *ViSubCleanRequest(NSURL *url) {
 @property (nonatomic, assign) NSTimeInterval endSec;
 @property (nonatomic, copy) NSString *enText;
 @property (nonatomic, copy) NSString *viText;
+@property (nonatomic, assign) double speakerPace;
 @end
 
 @implementation ViSubCue
 @end
 
-#pragma mark - Text & Translation Utilities
+#pragma mark - Text, Speech Pace & Translation Utilities
 
 static NSString *ViSubDecodeEntities(NSString *input) {
     if (!input.length) return @"";
@@ -285,6 +285,41 @@ static NSString *ViSubSanitizeTextForDubbing(NSString *viText, NSString * _Nulla
     return cleaned;
 }
 
+static double ViSubEstimateCuePace(NSString *enText, NSTimeInterval durationSec) {
+    if (!enText.length || durationSec <= 0.15) return 1.0;
+
+    static NSRegularExpression *noiseRegex = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        noiseRegex = [NSRegularExpression regularExpressionWithPattern:@"(\\[.*?\\]|\\(.*?\\)|[♪♫])"
+                                                               options:0
+                                                                 error:nil];
+    });
+    NSString *clean = [noiseRegex stringByReplacingMatchesInString:enText
+                                                           options:0
+                                                             range:NSMakeRange(0, enText.length)
+                                                      withTemplate:@" "];
+    clean = [clean stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!clean.length) return 1.0;
+
+    NSArray<NSString *> *parts = [clean componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSUInteger wordCount = 0;
+    NSUInteger charCount = 0;
+    for (NSString *w in parts) {
+        if (w.length > 0) {
+            wordCount += 1;
+            charCount += w.length;
+        }
+    }
+    if (wordCount == 0) return 1.0;
+
+    // Tốc độ nói tiếng Anh tự nhiên trung bình: ~2.45 từ/giây, ~13.2 ký tự/giây
+    double wpsRatio = ((double)wordCount / durationSec) / 2.45;
+    double cpsRatio = ((double)charCount / durationSec) / 13.2;
+    double combined = 0.6 * wpsRatio + 0.4 * cpsRatio;
+    return MAX(0.80, MIN(1.55, combined));
+}
+
 static NSArray<ViSubCue *> *ViSubParseAndMergeJson3(NSData *data) {
     if (!data.length) return @[];
     NSError *err = nil;
@@ -329,6 +364,7 @@ static NSArray<ViSubCue *> *ViSubParseAndMergeJson3(NSData *data) {
         cue.endSec = startSec + durSec;
         cue.enText = cleaned;
         cue.viText = @"";
+        cue.speakerPace = 1.0;
         [raw addObject:cue];
     }
 
@@ -363,6 +399,7 @@ static NSArray<ViSubCue *> *ViSubParseAndMergeJson3(NSData *data) {
             mc.endSec = MAX(accStart + 0.5, accEnd);
             mc.enText = [accText copy];
             mc.viText = @"";
+            mc.speakerPace = ViSubEstimateCuePace(mc.enText, mc.endSec - mc.startSec);
             [merged addObject:mc];
             [accText setString:@""];
         }
@@ -686,6 +723,22 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    if (self.bounds.size.height > 80.0 && self.bounds.size.width > 80.0) {
+        CGFloat minBottom = -(self.bounds.size.height - 80.0);
+        CGFloat clampedBottom = MIN(-10.0, MAX(minBottom, self.customBottomOffset));
+        CGFloat maxCenterX = self.bounds.size.width * 0.35;
+        CGFloat clampedCenterX = MIN(maxCenterX, MAX(-maxCenterX, self.customCenterXOffset));
+        if (fabs(self.bottomConstraint.constant - clampedBottom) > 0.5) {
+            self.bottomConstraint.constant = clampedBottom;
+        }
+        if (fabs(self.centerXConstraint.constant - clampedCenterX) > 0.5) {
+            self.centerXConstraint.constant = clampedCenterX;
+        }
+    }
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || self.alpha < 0.01) return nil;
     CGPoint ptSub = [self convertPoint:point toView:self.subToggleBtn];
@@ -718,8 +771,10 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 - (void)handlePan:(UIPanGestureRecognizer *)pan {
     CGPoint delta = [pan translationInView:self];
     [pan setTranslation:CGPointZero inView:self];
-    self.customCenterXOffset += delta.x;
-    self.customBottomOffset = MIN(-10.0, MAX(-220.0, self.customBottomOffset + delta.y));
+    CGFloat maxCenterX = MAX(60.0, self.bounds.size.width * 0.35);
+    CGFloat minBottom = (self.bounds.size.height > 100.0) ? -(self.bounds.size.height - 80.0) : -220.0;
+    self.customCenterXOffset = MIN(maxCenterX, MAX(-maxCenterX, self.customCenterXOffset + delta.x));
+    self.customBottomOffset = MIN(-10.0, MAX(MAX(-220.0, minBottom), self.customBottomOffset + delta.y));
     self.centerXConstraint.constant = self.customCenterXOffset;
     self.bottomConstraint.constant = self.customBottomOffset;
 }
@@ -814,18 +869,20 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     return isWatch;
 }
 
-#pragma mark - ViSub Core Manager (Subtitles + Dubbing)
+#pragma mark - ViSub Core Manager (Subtitles + Google TTS Dubbing)
 
-@interface ViSubManager : NSObject <AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate>
-@property (nonatomic, strong) AVSpeechSynthesizer *synthesizer;
+@interface ViSubManager : NSObject <AVAudioPlayerDelegate>
 @property (nonatomic, strong) AVAudioPlayer *audioPlayer;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<ViSubCue *> *> *videoCueCache;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *livePhraseCache;
+@property (nonatomic, strong) NSURLSessionDataTask *activeTtsTask;
+@property (nonatomic, strong) NSCache<NSString *, NSArray<ViSubCue *> *> *videoCueCache;
+@property (nonatomic, strong) NSCache<NSString *, NSString *> *livePhraseCache;
 @property (nonatomic, copy) NSString *currentVideoID;
+@property (nonatomic, copy) NSString *lastObservedVideoID;
 @property (nonatomic, strong) NSArray<ViSubCue *> *currentCues;
 @property (nonatomic, assign) NSUInteger generationToken;
 @property (nonatomic, assign) NSTimeInterval lastVideoTime;
 @property (nonatomic, copy) NSString *lastLiveEnText;
+@property (nonatomic, assign) NSTimeInterval lastLiveCaptionTime;
 
 @property (nonatomic, assign) BOOL isFetchingTrack;
 @property (nonatomic, assign) NSInteger trackFetchAttempts;
@@ -835,9 +892,14 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 @property (nonatomic, assign) NSInteger lastSpokenCueIdx;
 @property (nonatomic, assign) NSUInteger speakToken;
 @property (nonatomic, strong) NSMutableArray<NSString *> *pendingAudioChunks;
-@property (nonatomic, assign) double activeSpeakRate;
 @property (nonatomic, assign) BOOL didMuteOriginal;
-@property (nonatomic, assign) BOOL userPausedVideo;
+@property (nonatomic, assign) BOOL isVideoPaused;
+
+// Bộ nhận diện tốc độ nói nhân vật & đồng bộ thời gian thực
+@property (nonatomic, assign) double detectedSpeakerPace;
+@property (nonatomic, assign) double smoothedDubRate;
+@property (nonatomic, assign) NSTimeInterval activeCueHardDeadline;
+@property (nonatomic, assign) NSTimeInterval activeCueFallbackDuration;
 
 @property (nonatomic, weak) YTPlayerViewController *activePlayerVC;
 @property (nonatomic, weak) ViSubOverlayView *overlayView;
@@ -851,14 +913,14 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
 - (void)onSeek;
 - (void)stopDubbing;
-- (void)setDubbingEnabledFromPlayerControl:(BOOL)enabled;
+- (void)onMiniplayerClosedIfPlayerView:(YTPlayerView *)playerView;
 - (void)onMiniplayerClosed;
 - (void)handleLiveCaptionView:(UIView *)captionView;
-- (void)speakText:(NSString *)text duration:(NSTimeInterval)duration;
+- (void)speakText:(NSString *)text hardDeadline:(NSTimeInterval)hardDeadline fallbackDuration:(NSTimeInterval)fallbackDuration;
 - (void)setOriginalAudioDucking:(BOOL)duck;
-- (void)speakNextIosChunkWithToken:(NSUInteger)token;
-- (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token;
+- (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token retryCount:(NSInteger)retryCount;
 - (void)finishCurrentSpeechIfMatchingToken:(NSUInteger)token;
+- (double)currentVideoPlaybackRate;
 @end
 
 @implementation ViSubManager
@@ -875,20 +937,36 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _synthesizer = [[AVSpeechSynthesizer alloc] init];
-        _synthesizer.delegate = self;
-        _videoCueCache = [NSMutableDictionary dictionary];
-        _livePhraseCache = [NSMutableDictionary dictionary];
+        _videoCueCache = [[NSCache alloc] init];
+        _videoCueCache.countLimit = 20;
+        _livePhraseCache = [[NSCache alloc] init];
+        _livePhraseCache.countLimit = 300;
         _pendingAudioChunks = [NSMutableArray array];
         _lastSpokenCueIdx = -1;
         _lastVideoTime = -1;
+        _lastLiveCaptionTime = -1;
         _lastRetryTime = -10;
+        _detectedSpeakerPace = 1.0;
+        _smoothedDubRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
     }
     return self;
 }
 
 - (BOOL)isMainWatchPlayerVC:(YTPlayerViewController *)playerVC {
     return ViSubIsConfirmedWatchPlayer(playerVC);
+}
+
+- (double)currentVideoPlaybackRate {
+    YTSingleVideoController *video = self.activePlayerVC.activeVideo;
+    if (video && [video respondsToSelector:@selector(playbackRate)]) {
+        @try {
+            float rate = video.playbackRate;
+            if (rate >= 0.25f && rate <= 3.0f) {
+                return (double)rate;
+            }
+        } @catch (NSException *e) {}
+    }
+    return 1.0;
 }
 
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
@@ -926,11 +1004,11 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
                 [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã tắt lồng tiếng" duration:1.8];
             } else {
                 weakSelf.lastSpokenCueIdx = -1;
-                [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã bật lồng tiếng Tiếng Việt" duration:2.0];
+                [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã bật lồng tiếng Google" duration:2.0];
                 if (!weakSelf.currentCues.count && weakSelf.activePlayerVC) {
                     weakSelf.trackFetchAttempts = 0;
                     [weakSelf loadSubtitlesForPlayerVC:weakSelf.activePlayerVC];
-                } else if (weakSelf.currentCues.count > 0) {
+                } else if (weakSelf.currentCues.count > 0 && !weakSelf.isVideoPaused) {
                     [weakSelf onVideoTimeChanged:MAX(0.0, weakSelf.lastVideoTime)];
                 }
             }
@@ -942,10 +1020,12 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
             [existing.leadingAnchor constraintEqualToAnchor:target.leadingAnchor],
             [existing.trailingAnchor constraintEqualToAnchor:target.trailingAnchor],
         ]];
+        [existing refreshAppearance];
+    } else if (target.subviews.lastObject != existing) {
+        [target bringSubviewToFront:existing];
     }
     self.overlayView = existing;
     gActiveViSubOverlay = existing;
-    [existing refreshAppearance];
 }
 
 - (void)applyNativeCaptionVisibility {
@@ -956,29 +1036,41 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC {
     if (![self isMainWatchPlayerVC:playerVC]) return;
-    BOOL wasInactive = (self.activePlayerVC == nil);
+
+    NSString *vid = playerVC.contentVideoID;
+    BOOL samePlayerAndVideo = (self.activePlayerVC == playerVC && vid.length && [vid isEqualToString:self.currentVideoID]);
     self.activePlayerVC = playerVC;
     [self ensureOverlayOnPlayerVC:playerVC];
     [self applyNativeCaptionVisibility];
 
-    NSString *vid = playerVC.contentVideoID;
-    if (!vid.length || (!wasInactive && [vid isEqualToString:self.currentVideoID])) return;
+    if (!vid.length || samePlayerAndVideo) return;
+
+    // Nếu trùng với video đang xem trước khi xoay ngang/dọc hoặc chuyển container, giữ nguyên trạng thái bật ViSub
+    BOOL isSameObservedVideo = (self.lastObservedVideoID.length && [vid isEqualToString:self.lastObservedVideoID]);
 
     self.currentVideoID = vid;
+    self.lastObservedVideoID = vid;
     self.generationToken += 1;
-    self.currentCues = nil;
     self.isFetchingTrack = NO;
     self.trackFetchAttempts = 0;
     self.lastRetryTime = -10;
-    self.lastSpokenCueIdx = -1;
-    self.lastVideoTime = -1;
-    self.lastLiveEnText = nil;
-    self.userPausedVideo = NO;
-    [self stopDubbing];
-    [self.overlayView updateWithVi:@"" en:@""];
 
-    // Vô hiệu hóa tự động lồng tiếng khi mở clip bất kỳ (chỉ bật khi người dùng tự bấm loa hoặc bấm Play)
-    ViSubSetBool(NO, kPrefDubEnabled);
+    if (!isSameObservedVideo) {
+        self.currentCues = nil;
+        self.lastSpokenCueIdx = -1;
+        self.lastVideoTime = -1;
+        self.lastLiveEnText = nil;
+        self.lastLiveCaptionTime = -1;
+        self.isVideoPaused = NO;
+        self.detectedSpeakerPace = 1.0;
+        self.smoothedDubRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
+        [self stopDubbing];
+        [self.overlayView updateWithVi:@"" en:@""];
+
+        // Chỉ tắt lồng tiếng khi mở một clip mới hoàn toàn (không tắt khi xoay màn hình ngang/dọc)
+        ViSubSetBool(NO, kPrefDubEnabled);
+    }
+
     [self.overlayView refreshAppearance];
 
     if (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) {
@@ -986,31 +1078,23 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     }
 }
 
+- (void)onMiniplayerClosedIfPlayerView:(YTPlayerView *)playerView {
+    // Chỉ đóng thật sự khi view của player hiện tại không còn nằm trong window nào (tránh nhầm khi xoay ngang/dọc)
+    if (playerView && playerView.window) return;
+    if (self.activePlayerVC && self.activePlayerVC.isViewLoaded && self.activePlayerVC.view.window) return;
+    [self onMiniplayerClosed];
+}
+
 - (void)onMiniplayerClosed {
     self.generationToken += 1;
-    self.userPausedVideo = NO;
+    self.isVideoPaused = NO;
     self.currentVideoID = nil;
+    self.lastObservedVideoID = nil;
     self.currentCues = nil;
     self.activePlayerVC = nil;
     ViSubSetBool(NO, kPrefDubEnabled);
     [self stopDubbing];
     [self.overlayView refreshAppearance];
-}
-
-- (void)setDubbingEnabledFromPlayerControl:(BOOL)enabled {
-    ViSubSetBool(enabled, kPrefDubEnabled);
-    [self.overlayView refreshAppearance];
-    if (!enabled) {
-        [self stopDubbing];
-    } else {
-        self.lastSpokenCueIdx = -1;
-        if (!self.currentCues.count && self.activePlayerVC) {
-            self.trackFetchAttempts = 0;
-            [self loadSubtitlesForPlayerVC:self.activePlayerVC];
-        } else if (self.currentCues.count > 0) {
-            [self onVideoTimeChanged:MAX(0.0, self.lastVideoTime)];
-        }
-    }
 }
 
 - (nullable NSString *)extractEnglishBaseUrlFromPlayerVC:(YTPlayerViewController *)playerVC {
@@ -1059,7 +1143,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     NSString *vid = playerVC.contentVideoID;
     if (!vid.length || self.isFetchingTrack || self.currentCues.count > 0) return;
 
-    NSArray<ViSubCue *> *cached = self.videoCueCache[vid];
+    NSArray<ViSubCue *> *cached = [self.videoCueCache objectForKey:vid];
     if (cached.count > 0) {
         self.currentCues = cached;
         [self onVideoTimeChanged:MAX(0.0, self.lastVideoTime)];
@@ -1146,7 +1230,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     }
 
     if (!chosenOffset) {
-        self.videoCueCache[vid] = cues;
+        [self.videoCueCache setObject:cues forKey:vid];
         return;
     }
 
@@ -1207,6 +1291,15 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     return nil;
 }
 
+- (void)updateDetectedPaceWithCuePace:(double)cuePace {
+    double clamped = MAX(0.80, MIN(1.55, cuePace));
+    if (fabs(self.detectedSpeakerPace - 1.0) < 0.001) {
+        self.detectedSpeakerPace = 0.50 * 1.0 + 0.50 * clamped;
+    } else {
+        self.detectedSpeakerPace = 0.60 * self.detectedSpeakerPace + 0.40 * clamped;
+    }
+}
+
 - (void)handleLiveCaptionView:(UIView *)captionView {
     if (!captionView) return;
     if (!self.activePlayerVC || !self.activePlayerVC.isViewLoaded || ![captionView isDescendantOfView:self.activePlayerVC.view]) return;
@@ -1220,15 +1313,25 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     ViSubCollectLabelsText(captionView, lines);
     NSString *enText = ViSubDecodeEntities([lines componentsJoinedByString:@" "]);
     if (!enText.length || [enText isEqualToString:self.lastLiveEnText]) return;
-    self.lastLiveEnText = enText;
 
-    NSString *cachedVi = self.livePhraseCache[enText];
+    NSTimeInterval nowWall = CACurrentMediaTime();
+    if (self.lastLiveCaptionTime > 0 && self.lastLiveEnText.length) {
+        NSTimeInterval elapsed = nowWall - self.lastLiveCaptionTime;
+        if (elapsed >= 0.4 && elapsed <= 8.0) {
+            double pace = ViSubEstimateCuePace(self.lastLiveEnText, elapsed * [self currentVideoPlaybackRate]);
+            [self updateDetectedPaceWithCuePace:pace];
+        }
+    }
+    self.lastLiveEnText = enText;
+    self.lastLiveCaptionTime = nowWall;
+
+    NSString *cachedVi = [self.livePhraseCache objectForKey:enText];
     if (cachedVi.length) {
         [self.overlayView updateWithVi:cachedVi en:enText];
-        if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking) {
+        if (ViSubBool(kPrefDubEnabled) && !self.isVideoPaused && !self.isSpeaking) {
             NSString *dubText = ViSubSanitizeTextForDubbing(cachedVi, enText);
             if (dubText.length > 0) {
-                [self speakText:dubText duration:3.0];
+                [self speakText:dubText hardDeadline:0.0 fallbackDuration:2.8];
             }
         }
         return;
@@ -1242,13 +1345,13 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             if (!strongSelf || token != strongSelf.generationToken || strongSelf.currentCues.count > 0) return;
             NSString *vi = translated.firstObject;
             if (!vi.length) return;
-            strongSelf.livePhraseCache[enText] = vi;
+            [strongSelf.livePhraseCache setObject:vi forKey:enText];
             if ([strongSelf.lastLiveEnText isEqualToString:enText]) {
                 [strongSelf.overlayView updateWithVi:vi en:enText];
-                if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking) {
+                if (ViSubBool(kPrefDubEnabled) && !strongSelf.isVideoPaused && !strongSelf.isSpeaking) {
                     NSString *dubText = ViSubSanitizeTextForDubbing(vi, enText);
                     if (dubText.length > 0) {
-                        [strongSelf speakText:dubText duration:3.0];
+                        [strongSelf speakText:dubText hardDeadline:0.0 fallbackDuration:2.8];
                     }
                 }
             }
@@ -1256,7 +1359,27 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     });
 }
 
-#pragma mark - Time Sync & Dubbing
+#pragma mark - Time Sync & Adaptive Google TTS Dubbing
+
+- (NSTimeInterval)computeHardDeadlineForCueAtIndex:(NSInteger)idx {
+    ViSubCue *cue = self.currentCues[idx];
+    ViSubCue *nextSpeechCue = nil;
+    for (NSInteger j = idx + 1; j < (NSInteger)self.currentCues.count; j++) {
+        ViSubCue *candidate = self.currentCues[j];
+        NSString *check = ViSubSanitizeTextForDubbing(candidate.viText.length ? candidate.viText : candidate.enText, candidate.enText);
+        if (check.length > 0) {
+            nextSpeechCue = candidate;
+            break;
+        }
+    }
+
+    if (nextSpeechCue) {
+        // Chừa 0.10s trước khi câu kế tiếp bắt đầu và không mượn quá 0.45s khoảng lặng sau câu hiện tại
+        NSTimeInterval gapSafeLimit = MAX(cue.startSec + 0.35, nextSpeechCue.startSec - 0.10);
+        return MIN(gapSafeLimit, cue.endSec + 0.45);
+    }
+    return cue.endSec + 0.25;
+}
 
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec {
     if (self.lastVideoTime >= 0 && fabs(timeSec - self.lastVideoTime) > 1.5) {
@@ -1294,11 +1417,19 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     ViSubCue *cue = self.currentCues[idx];
     [self.overlayView updateWithVi:(cue.viText.length ? cue.viText : @"Đang dịch...") en:cue.enText];
 
-    if (ViSubBool(kPrefDubEnabled) && !self.isSpeaking && idx != self.lastSpokenCueIdx && cue.viText.length > 0) {
+    if (ViSubBool(kPrefDubEnabled) && !self.isVideoPaused && !self.isSpeaking && idx != self.lastSpokenCueIdx && cue.viText.length > 0) {
         self.lastSpokenCueIdx = idx;
         NSString *dubText = ViSubSanitizeTextForDubbing(cue.viText, cue.enText);
         if (dubText.length > 0) {
-            [self speakText:dubText duration:(cue.endSec - cue.startSec)];
+            // Cập nhật nhận diện tốc độ nói của nhân vật từ cue hiện tại & cue kế cận
+            double localPace = cue.speakerPace;
+            if (idx + 1 < (NSInteger)self.currentCues.count) {
+                localPace = 0.7 * localPace + 0.3 * self.currentCues[idx + 1].speakerPace;
+            }
+            [self updateDetectedPaceWithCuePace:localPace];
+
+            NSTimeInterval hardDeadline = [self computeHardDeadlineForCueAtIndex:idx];
+            [self speakText:dubText hardDeadline:hardDeadline fallbackDuration:MAX(0.5, cue.endSec - cue.startSec)];
         } else if (self.didMuteOriginal) {
             [self setOriginalAudioDucking:NO];
         }
@@ -1340,8 +1471,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     self.isSpeaking = NO;
     [self.pendingAudioChunks removeAllObjects];
 
-    if (self.synthesizer.isSpeaking) {
-        [self.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    if (self.activeTtsTask) {
+        [self.activeTtsTask cancel];
+        self.activeTtsTask = nil;
     }
     if (self.audioPlayer) {
         [self.audioPlayer stop];
@@ -1350,17 +1482,13 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     [self setOriginalAudioDucking:NO];
 }
 
-- (void)speakText:(NSString *)text duration:(NSTimeInterval)duration {
+- (void)speakText:(NSString *)text hardDeadline:(NSTimeInterval)hardDeadline fallbackDuration:(NSTimeInterval)fallbackDuration {
     if (!text.length) return;
     self.speakToken += 1;
     NSUInteger token = self.speakToken;
     self.isSpeaking = YES;
-
-    double baseRate = MAX(0.8, MIN(1.7, ViSubDouble(kPrefDubRate)));
-    double est1x = (double)text.length / 14.5;
-    double needed = est1x / MAX(0.8, duration - 0.15);
-    double adapted = MAX(baseRate, MIN(needed, baseRate + 0.35));
-    self.activeSpeakRate = MAX(0.8, MIN(1.7, adapted));
+    self.activeCueHardDeadline = hardDeadline;
+    self.activeCueFallbackDuration = fallbackDuration;
 
     [self setOriginalAudioDucking:YES];
 
@@ -1368,36 +1496,56 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     [self.pendingAudioChunks removeAllObjects];
     [self.pendingAudioChunks addObjectsFromArray:chunks];
 
-    if (ViSubBool(kPrefDubUseGoogle)) {
-        [self playNextGoogleTtsChunkWithToken:token];
-    } else {
-        [self speakNextIosChunkWithToken:token];
-    }
+    // Luôn sử dụng cố định giọng đọc Google TTS tích hợp
+    [self playNextGoogleTtsChunkWithToken:token retryCount:0];
 }
 
-- (void)speakNextIosChunkWithToken:(NSUInteger)token {
-    if (token != self.speakToken || !self.pendingAudioChunks.count) {
+- (double)computeAdaptiveRateForAudioDuration:(NSTimeInterval)audioDuration chunkLength:(NSUInteger)chunkLength {
+    double baseRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
+    double videoRate = [self currentVideoPlaybackRate];
+    double nowSec = MAX(0.0, self.lastVideoTime);
+
+    double remainingWallWindow;
+    if (self.activeCueHardDeadline > 0.0) {
+        remainingWallWindow = MAX(0.28, (self.activeCueHardDeadline - nowSec) / videoRate);
+    } else {
+        remainingWallWindow = MAX(0.45, self.activeCueFallbackDuration / videoRate);
+    }
+
+    NSUInteger remainingChars = chunkLength;
+    for (NSString *pending in self.pendingAudioChunks) {
+        remainingChars += pending.length;
+    }
+    double chunkShare = (double)chunkLength / (double)MAX((NSUInteger)1, remainingChars);
+    double chunkWindow = MAX(0.28, remainingWallWindow * chunkShare);
+
+    // Tính tốc độ chính xác theo thời lượng thực của file âm thanh Google TTS để không trễ sang câu sau
+    double requiredRateToFit = MAX(0.20, audioDuration) / chunkWindow;
+    double paceAdjustedBase = baseRate * (0.72 + 0.28 * self.detectedSpeakerPace) * videoRate;
+    double targetRate = MAX(paceAdjustedBase, requiredRateToFit);
+
+    double nextRate;
+    if (requiredRateToFit > self.smoothedDubRate) {
+        nextRate = MAX(requiredRateToFit, 0.75 * targetRate + 0.25 * self.smoothedDubRate);
+    } else if (targetRate > self.smoothedDubRate) {
+        nextRate = 0.65 * targetRate + 0.35 * self.smoothedDubRate;
+    } else {
+        nextRate = 0.45 * targetRate + 0.55 * self.smoothedDubRate;
+    }
+
+    double finalRate = MAX(0.85, MIN(1.85, nextRate));
+    self.smoothedDubRate = finalRate;
+    return finalRate;
+}
+
+- (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token retryCount:(NSInteger)retryCount {
+    if (token != self.speakToken || self.isVideoPaused || !self.pendingAudioChunks.count) {
         [self finishCurrentSpeechIfMatchingToken:token];
         return;
     }
 
-    NSString *chunk = self.pendingAudioChunks.firstObject;
-    [self.pendingAudioChunks removeObjectAtIndex:0];
-
-    AVSpeechUtterance *utt = [AVSpeechUtterance speechUtteranceWithString:chunk];
-    AVSpeechSynthesisVoice *viVoice = [AVSpeechSynthesisVoice voiceWithLanguage:@"vi-VN"];
-    if (viVoice) utt.voice = viVoice;
-
-    float avRate = (float)(AVSpeechUtteranceDefaultSpeechRate * self.activeSpeakRate);
-    utt.rate = MAX(AVSpeechUtteranceMinimumSpeechRate, MIN(AVSpeechUtteranceMaximumSpeechRate, avRate));
-    utt.volume = 1.0f;
-
-    [[AVAudioSession sharedInstance] setActive:YES error:nil];
-    [self.synthesizer speakUtterance:utt];
-}
-
-- (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token {
-    if (token != self.speakToken || !self.pendingAudioChunks.count) {
+    if (self.activeCueHardDeadline > 0.0 && self.lastVideoTime > self.activeCueHardDeadline + 0.12) {
+        // Câu hiện tại đã quá hạn (do mạng phản hồi chậm), bỏ qua để tránh làm trễ nội dung tiếp theo
         [self finishCurrentSpeechIfMatchingToken:token];
         return;
     }
@@ -1409,73 +1557,85 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     NSString *urlStr = [NSString stringWithFormat:@"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=vi&q=%@", encoded];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) {
-        [self speakNextIosChunkWithToken:token];
+        [self playNextGoogleTtsChunkWithToken:token retryCount:0];
         return;
     }
 
+    if (self.activeTtsTask) {
+        [self.activeTtsTask cancel];
+        self.activeTtsTask = nil;
+    }
+
     __weak typeof(self) weakSelf = self;
-    [[[NSURLSession sharedSession] dataTaskWithRequest:ViSubCleanRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        (void)response;
+    NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:ViSubCleanRequest(url) completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger statusCode = [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) strongSelf = weakSelf;
-            if (!strongSelf || token != strongSelf.speakToken) return;
+            if (!strongSelf || token != strongSelf.speakToken || strongSelf.isVideoPaused) return;
+            strongSelf.activeTtsTask = nil;
 
-            if (error || !data.length) {
-                [strongSelf.pendingAudioChunks insertObject:chunk atIndex:0];
-                [strongSelf speakNextIosChunkWithToken:token];
+            if (error || statusCode != 200 || data.length < 100) {
+                if (retryCount < 1 && (!error || error.code != NSURLErrorCancelled)) {
+                    [strongSelf.pendingAudioChunks insertObject:chunk atIndex:0];
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        __strong typeof(weakSelf) s2 = weakSelf;
+                        if (s2 && token == s2.speakToken && !s2.isVideoPaused) {
+                            [s2 playNextGoogleTtsChunkWithToken:token retryCount:(retryCount + 1)];
+                        }
+                    });
+                } else {
+                    [strongSelf playNextGoogleTtsChunkWithToken:token retryCount:0];
+                }
+                return;
+            }
+
+            if (strongSelf.activeCueHardDeadline > 0.0 && strongSelf.lastVideoTime > strongSelf.activeCueHardDeadline + 0.12) {
+                [strongSelf finishCurrentSpeechIfMatchingToken:token];
                 return;
             }
 
             NSError *audioErr = nil;
             AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithData:data error:&audioErr];
             if (audioErr || !player) {
-                [strongSelf.pendingAudioChunks insertObject:chunk atIndex:0];
-                [strongSelf speakNextIosChunkWithToken:token];
+                [strongSelf playNextGoogleTtsChunkWithToken:token retryCount:0];
                 return;
             }
+
+            double adaptiveRate = [strongSelf computeAdaptiveRateForAudioDuration:player.duration chunkLength:chunk.length];
 
             [[AVAudioSession sharedInstance] setActive:YES error:nil];
             player.delegate = strongSelf;
             player.enableRate = YES;
-            player.rate = (float)strongSelf.activeSpeakRate;
+            player.rate = (float)adaptiveRate;
             player.volume = 1.0f;
             strongSelf.audioPlayer = player;
             [player prepareToPlay];
             [player play];
         });
-    }] resume];
+    }];
+    self.activeTtsTask = task;
+    [task resume];
 }
 
 - (void)finishCurrentSpeechIfMatchingToken:(NSUInteger)token {
     if (token != self.speakToken) return;
     self.isSpeaking = NO;
+    [self.pendingAudioChunks removeAllObjects];
 
     NSInteger nextIdx = ViSubFindCueIndex(self.currentCues, self.lastVideoTime);
-    if (!ViSubBool(kPrefDubEnabled) || nextIdx < 0 || nextIdx == self.lastSpokenCueIdx) {
+    if (!ViSubBool(kPrefDubEnabled) || self.isVideoPaused || nextIdx < 0 || nextIdx == self.lastSpokenCueIdx) {
         [self setOriginalAudioDucking:NO];
     }
-}
-
-- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
-    (void)synthesizer;
-    (void)utterance;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self.isSpeaking) return;
-        if (self.pendingAudioChunks.count > 0) {
-            [self speakNextIosChunkWithToken:self.speakToken];
-        } else {
-            [self finishCurrentSpeechIfMatchingToken:self.speakToken];
-        }
-    });
 }
 
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
     (void)player;
     (void)flag;
     dispatch_async(dispatch_get_main_queue(), ^{
+        self.audioPlayer = nil;
         if (!self.isSpeaking) return;
-        if (self.pendingAudioChunks.count > 0) {
-            [self playNextGoogleTtsChunkWithToken:self.speakToken];
+        if (self.pendingAudioChunks.count > 0 && !self.isVideoPaused) {
+            [self playNextGoogleTtsChunkWithToken:self.speakToken retryCount:0];
         } else {
             [self finishCurrentSpeechIfMatchingToken:self.speakToken];
         }
@@ -1503,8 +1663,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     if (!newWindow) {
         ViSubOverlayView *viSub = gActiveViSubOverlay;
         if (viSub && viSub.superview == self) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [[ViSubManager shared] onMiniplayerClosed];
+            __weak YTPlayerView *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                __strong YTPlayerView *strongSelf = weakSelf;
+                [[ViSubManager shared] onMiniplayerClosedIfPlayerView:strongSelf];
             });
         }
     }
@@ -1603,8 +1765,12 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
     NSTimeInterval t = time ? time.time : 0.0;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[ViSubManager shared] attachToPlayerVC:self];
-        [[ViSubManager shared] onVideoTimeChanged:t];
+        ViSubManager *mgr = [ViSubManager shared];
+        NSString *vid = self.contentVideoID;
+        if (mgr.activePlayerVC != self || (vid.length && ![vid isEqualToString:mgr.currentVideoID])) {
+            [mgr attachToPlayerVC:self];
+        }
+        [mgr onVideoTimeChanged:t];
     });
 }
 
@@ -1614,8 +1780,12 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
     NSTimeInterval t = time ? time.time : 0.0;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[ViSubManager shared] attachToPlayerVC:self];
-        [[ViSubManager shared] onVideoTimeChanged:t];
+        ViSubManager *mgr = [ViSubManager shared];
+        NSString *vid = self.contentVideoID;
+        if (mgr.activePlayerVC != self || (vid.length && ![vid isEqualToString:mgr.currentVideoID])) {
+            [mgr attachToPlayerVC:self];
+        }
+        [mgr onVideoTimeChanged:t];
     });
 }
 
@@ -1624,9 +1794,13 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     NSNumber *isWatch = objc_getAssociatedObject(self, kViSubIsWatchKey);
     if (!isWatch || !isWatch.boolValue) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([ViSubManager shared].activePlayerVC == self) {
-            [ViSubManager shared].userPausedVideo = YES;
-            [[ViSubManager shared] setDubbingEnabledFromPlayerControl:NO];
+        ViSubManager *mgr = [ViSubManager shared];
+        if (mgr.activePlayerVC == self) {
+            mgr.isVideoPaused = YES;
+            if (mgr.isSpeaking) {
+                mgr.lastSpokenCueIdx = -1;
+            }
+            [mgr stopDubbing];
         }
     });
 }
@@ -1636,9 +1810,10 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     NSNumber *isWatch = objc_getAssociatedObject(self, kViSubIsWatchKey);
     if (!isWatch || !isWatch.boolValue) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([ViSubManager shared].activePlayerVC == self && [ViSubManager shared].userPausedVideo) {
-            [ViSubManager shared].userPausedVideo = NO;
-            [[ViSubManager shared] setDubbingEnabledFromPlayerControl:YES];
+        ViSubManager *mgr = [ViSubManager shared];
+        if (mgr.activePlayerVC == self) {
+            // Không tự bật lồng tiếng khi bấm Play; chỉ cập nhật trạng thái không còn tạm dừng
+            mgr.isVideoPaused = NO;
         }
     });
 }
@@ -1650,18 +1825,20 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 - (void)didPressPause:(id)arg1 {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [ViSubManager shared].userPausedVideo = YES;
-        [[ViSubManager shared] setDubbingEnabledFromPlayerControl:NO];
+        ViSubManager *mgr = [ViSubManager shared];
+        mgr.isVideoPaused = YES;
+        if (mgr.isSpeaking) {
+            mgr.lastSpokenCueIdx = -1;
+        }
+        [mgr stopDubbing];
     });
 }
 
 - (void)didPressPlay:(id)arg1 {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if ([ViSubManager shared].userPausedVideo) {
-            [ViSubManager shared].userPausedVideo = NO;
-            [[ViSubManager shared] setDubbingEnabledFromPlayerControl:YES];
-        }
+        // Vô hiệu hóa tính năng tự bật lồng tiếng khi bấm vào nút Play
+        [ViSubManager shared].isVideoPaused = NO;
     });
 }
 
@@ -1791,11 +1968,10 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     }];
     [items addObject:fontItem];
 
-    [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt", @"Tự động đọc phụ đề Tiếng Việt khi phát video", kPrefDubEnabled)];
-    [items addObject:makeSwitch(@"Dùng giọng Google Tiếng Việt", @"Bật để dùng giọng nữ Google TTS (ổn định); Tắt để dùng giọng iOS gốc", kPrefDubUseGoogle)];
+    [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt (Giọng Google)", @"Tự động đọc phụ đề Tiếng Việt bằng giọng Google tích hợp, tự khớp tốc độ nhân vật", kPrefDubEnabled)];
     [items addObject:makeSwitch(@"Tắt tiếng gốc khi lồng tiếng", @"Tạm tắt tiếng video gốc khi giọng Tiếng Việt đang đọc", kPrefMuteOriginal)];
 
-    YTSettingsSectionItem *rateItem = [ItemClass itemWithTitle:@"Tốc độ đọc lồng tiếng"
+    YTSettingsSectionItem *rateItem = [ItemClass itemWithTitle:@"Tốc độ đọc cơ bản (tự thích ứng)"
                                               titleDescription:nil
                                        accessibilityIdentifier:@"ViSubSettingsItem"
                                                detailTextBlock:^NSString *{
