@@ -123,7 +123,7 @@ static NSString *const kPrefHideNative = @"ViSub_HideNative";
 static NSString *const kPrefFontSize = @"ViSub_FontSize";
 static NSString *const kPrefDubEnabled = @"ViSub_DubEnabled";
 static NSString *const kPrefDubRate = @"ViSub_DubRate";
-static NSString *const kPrefMuteOriginal = @"ViSub_MuteOriginal";
+static NSString *const kPrefMuteOriginal = @"ViSub_MuteOriginal_v2";
 
 static void ViSubInitDefaults(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -134,7 +134,7 @@ static void ViSubInitDefaults(void) {
         kPrefFontSize: @(18),
         kPrefDubEnabled: @NO,
         kPrefDubRate: @(1.15),
-        kPrefMuteOriginal: @YES,
+        kPrefMuteOriginal: @NO,
     }];
 }
 
