@@ -10,7 +10,7 @@ static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
 static const void *kViSubRegisteredAudioKey = &kViSubRegisteredAudioKey;
 static const void *kViSubOrigVolumeKey = &kViSubOrigVolumeKey;
 
-static volatile BOOL gViSubShouldReduceClipVolume = NO;
+static volatile float gViSubClipVolumeScale = 1.0f;
 static __thread BOOL gViSubInternalVolumeSet = NO;
 
 #pragma mark - Forward Declarations (Khớp YouTube iOS runtime)
@@ -120,7 +120,7 @@ static __thread BOOL gViSubInternalVolumeSet = NO;
 - (id)playerData;
 @end
 
-#pragma mark - Clip Audio Volume Helpers (80% khi bật lồng tiếng)
+#pragma mark - Clip Audio Volume Helpers (Thanh trượt 0% - 100%)
 
 static NSHashTable *ViSubAudioTargets(void) {
     static NSHashTable *table = nil;
@@ -151,11 +151,12 @@ static void ViSubRegisterAudioTarget(id target, float origVolume) {
     }
 }
 
-static void ViSubApplyClipVolumeToTarget(id target, BOOL reduce) {
+static void ViSubApplyClipVolumeToTarget(id target, float scale) {
     if (!target) return;
     NSNumber *origNum = objc_getAssociatedObject(target, kViSubOrigVolumeKey);
     float origVol = origNum ? origNum.floatValue : 1.0f;
-    float targetVol = reduce ? (origVol * 0.80f) : origVol;
+    float clampedScale = MAX(0.0f, MIN(1.0f, scale));
+    float targetVol = origVol * clampedScale;
     gViSubInternalVolumeSet = YES;
     @try {
         if ([target isKindOfClass:[AVSampleBufferAudioRenderer class]]) {
@@ -169,14 +170,15 @@ static void ViSubApplyClipVolumeToTarget(id target, BOOL reduce) {
     }
 }
 
-static void ViSubUpdateAllClipVolumes(BOOL reduce) {
-    gViSubShouldReduceClipVolume = reduce;
+static void ViSubUpdateAllClipVolumes(float scale) {
+    float clampedScale = MAX(0.0f, MIN(1.0f, scale));
+    gViSubClipVolumeScale = clampedScale;
     NSArray *snapshot = nil;
     @synchronized (ViSubAudioLock()) {
         snapshot = [ViSubAudioTargets() allObjects];
     }
     for (id target in snapshot) {
-        ViSubApplyClipVolumeToTarget(target, reduce);
+        ViSubApplyClipVolumeToTarget(target, clampedScale);
     }
 }
 
@@ -188,7 +190,7 @@ static NSString *const kPrefHideNative = @"ViSub_HideNative";
 static NSString *const kPrefFontSize = @"ViSub_FontSize";
 static NSString *const kPrefDubEnabled = @"ViSub_DubEnabled";
 static NSString *const kPrefDubRate = @"ViSub_DubRate";
-static NSString *const kPrefMuteOriginal = @"ViSub_MuteOriginal_v2";
+static NSString *const kPrefOriginalVolume = @"ViSub_OriginalVolume";
 
 static void ViSubInitDefaults(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -199,7 +201,7 @@ static void ViSubInitDefaults(void) {
         kPrefFontSize: @(18),
         kPrefDubEnabled: @NO,
         kPrefDubRate: @(1.15),
-        kPrefMuteOriginal: @NO,
+        kPrefOriginalVolume: @(80),
     }];
 }
 
@@ -242,6 +244,12 @@ static double ViSubDouble(NSString *key) {
 
 static void ViSubSetDouble(double val, NSString *key) {
     [[NSUserDefaults standardUserDefaults] setDouble:val forKey:key];
+}
+
+static NSInteger ViSubClipVolumePercent(void) {
+    NSNumber *val = [[NSUserDefaults standardUserDefaults] objectForKey:kPrefOriginalVolume];
+    if (!val) return 80;
+    return MAX((NSInteger)0, MIN((NSInteger)100, val.integerValue));
 }
 
 static NSString *ViSubPercentEncode(NSString *input) {
@@ -658,6 +666,153 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         if (completion) completion(outArr);
     }] resume];
 }
+#pragma mark - Settings Volume Slider Modal ViewController
+
+@interface ViSubVolumeViewController : UIViewController
+@property (nonatomic, strong) UILabel *percentLabel;
+@property (nonatomic, strong) UISlider *slider;
+@property (nonatomic, copy) void (^onVolumeChanged)(void);
+@end
+
+@implementation ViSubVolumeViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+
+    UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissModal)];
+    bgTap.cancelsTouchesInView = NO;
+    [self.view addGestureRecognizer:bgTap];
+
+    UIView *card = [[UIView alloc] init];
+    card.translatesAutoresizingMaskIntoConstraints = NO;
+    card.backgroundColor = [UIColor secondarySystemBackgroundColor];
+    card.layer.cornerRadius = 16.0;
+    card.clipsToBounds = YES;
+    [self.view addSubview:card];
+
+    UILabel *titleLbl = [[UILabel alloc] init];
+    titleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    titleLbl.text = @"Âm lượng tiếng gốc khi lồng tiếng";
+    titleLbl.font = [UIFont boldSystemFontOfSize:17.0];
+    titleLbl.textColor = [UIColor labelColor];
+    titleLbl.textAlignment = NSTextAlignmentCenter;
+
+    UILabel *descLbl = [[UILabel alloc] init];
+    descLbl.translatesAutoresizingMaskIntoConstraints = NO;
+    descLbl.text = @"Kéo từ 0% đến 100% tùy sở thích (cũng có thể nhấn giữ nút 🔊 trên video để chỉnh nhanh).";
+    descLbl.font = [UIFont systemFontOfSize:12.5];
+    descLbl.textColor = [UIColor secondaryLabelColor];
+    descLbl.textAlignment = NSTextAlignmentCenter;
+    descLbl.numberOfLines = 0;
+
+    NSInteger curPct = ViSubClipVolumePercent();
+    _percentLabel = [[UILabel alloc] init];
+    _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    _percentLabel.text = [NSString stringWithFormat:@"%ld%%", (long)curPct];
+    _percentLabel.font = [UIFont monospacedDigitSystemFontOfSize:32.0 weight:UIFontWeightBold];
+    _percentLabel.textColor = [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:1.0];
+    _percentLabel.textAlignment = NSTextAlignmentCenter;
+
+    _slider = [[UISlider alloc] init];
+    _slider.translatesAutoresizingMaskIntoConstraints = NO;
+    _slider.minimumValue = 0.0f;
+    _slider.maximumValue = 100.0f;
+    _slider.value = (float)curPct;
+    _slider.continuous = YES;
+    _slider.minimumTrackTintColor = [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:1.0];
+    [_slider addTarget:self action:@selector(sliderChanged:) forControlEvents:UIControlEventValueChanged];
+
+    UIStackView *presetStack = [[UIStackView alloc] init];
+    presetStack.translatesAutoresizingMaskIntoConstraints = NO;
+    presetStack.axis = UILayoutConstraintAxisHorizontal;
+    presetStack.spacing = 6.0;
+    presetStack.distribution = UIStackViewDistributionFillEqually;
+
+    NSArray<NSNumber *> *presets = @[@0, @25, @50, @80, @100];
+    for (NSNumber *p in presets) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+        btn.tag = p.integerValue;
+        [btn setTitle:[NSString stringWithFormat:@"%ld%%", (long)p.integerValue] forState:UIControlStateNormal];
+        btn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+        btn.backgroundColor = [UIColor tertiarySystemFillColor];
+        btn.layer.cornerRadius = 8.0;
+        [btn addTarget:self action:@selector(presetTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [presetStack addArrangedSubview:btn];
+    }
+
+    UIButton *doneBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    doneBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [doneBtn setTitle:@"Xong" forState:UIControlStateNormal];
+    doneBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0];
+    [doneBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    doneBtn.backgroundColor = [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:1.0];
+    doneBtn.layer.cornerRadius = 10.0;
+    [doneBtn addTarget:self action:@selector(dismissModal) forControlEvents:UIControlEventTouchUpInside];
+
+    [card addSubview:titleLbl];
+    [card addSubview:descLbl];
+    [card addSubview:_percentLabel];
+    [card addSubview:_slider];
+    [card addSubview:presetStack];
+    [card addSubview:doneBtn];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [card.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
+        [card.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [card.widthAnchor constraintLessThanOrEqualToConstant:340.0],
+        [card.leadingAnchor constraintGreaterThanOrEqualToAnchor:self.view.leadingAnchor constant:24.0],
+        [card.trailingAnchor constraintLessThanOrEqualToAnchor:self.view.trailingAnchor constant:-24.0],
+
+        [titleLbl.topAnchor constraintEqualToAnchor:card.topAnchor constant:20.0],
+        [titleLbl.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [titleLbl.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+
+        [descLbl.topAnchor constraintEqualToAnchor:titleLbl.bottomAnchor constant:6.0],
+        [descLbl.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [descLbl.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+
+        [_percentLabel.topAnchor constraintEqualToAnchor:descLbl.bottomAnchor constant:14.0],
+        [_percentLabel.centerXAnchor constraintEqualToAnchor:card.centerXAnchor],
+
+        [_slider.topAnchor constraintEqualToAnchor:_percentLabel.bottomAnchor constant:10.0],
+        [_slider.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:20.0],
+        [_slider.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-20.0],
+
+        [presetStack.topAnchor constraintEqualToAnchor:_slider.bottomAnchor constant:14.0],
+        [presetStack.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [presetStack.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [presetStack.heightAnchor constraintEqualToConstant:32.0],
+
+        [doneBtn.topAnchor constraintEqualToAnchor:presetStack.bottomAnchor constant:18.0],
+        [doneBtn.leadingAnchor constraintEqualToAnchor:card.leadingAnchor constant:16.0],
+        [doneBtn.trailingAnchor constraintEqualToAnchor:card.trailingAnchor constant:-16.0],
+        [doneBtn.heightAnchor constraintEqualToConstant:42.0],
+        [doneBtn.bottomAnchor constraintEqualToAnchor:card.bottomAnchor constant:-18.0],
+    ]];
+}
+
+- (void)applyVolumePercent:(NSInteger)pct {
+    NSInteger clamped = MAX((NSInteger)0, MIN((NSInteger)100, pct));
+    ViSubSetInt(clamped, kPrefOriginalVolume);
+    self.percentLabel.text = [NSString stringWithFormat:@"%ld%%", (long)clamped];
+    if (self.onVolumeChanged) self.onVolumeChanged();
+}
+
+- (void)sliderChanged:(UISlider *)sender {
+    [self applyVolumePercent:(NSInteger)lroundf(sender.value)];
+}
+
+- (void)presetTapped:(UIButton *)sender {
+    self.slider.value = (float)sender.tag;
+    [self applyVolumePercent:sender.tag];
+}
+
+- (void)dismissModal {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+@end
 
 #pragma mark - Overlay UI View
 
@@ -668,6 +823,10 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, strong) UIView *quickToolbar;
 @property (nonatomic, strong) UIButton *subToggleBtn;
 @property (nonatomic, strong) UIButton *dubToggleBtn;
+@property (nonatomic, strong) UIView *volumePopup;
+@property (nonatomic, strong) UISlider *volumeSlider;
+@property (nonatomic, strong) UILabel *volumePercentLabel;
+@property (nonatomic, assign) NSUInteger volumePopupToken;
 @property (nonatomic, strong) NSLayoutConstraint *bottomConstraint;
 @property (nonatomic, strong) NSLayoutConstraint *centerXConstraint;
 @property (nonatomic, assign) CGFloat customBottomOffset;
@@ -675,6 +834,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, assign) NSUInteger statusToken;
 @property (nonatomic, copy) void (^onToggleSub)(void);
 @property (nonatomic, copy) void (^onToggleDub)(void);
+@property (nonatomic, copy) void (^onVolumeChanged)(void);
 - (void)updateWithVi:(NSString *)viText en:(NSString *)enText;
 - (void)showTemporaryStatus:(NSString *)msg duration:(NSTimeInterval)seconds;
 - (void)refreshAppearance;
@@ -743,6 +903,10 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
         _dubToggleBtn.layer.cornerRadius = 10.0;
         [_dubToggleBtn addTarget:self action:@selector(didTapDub) forControlEvents:UIControlEventTouchUpInside];
 
+        UILongPressGestureRecognizer *dubLongPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleDubLongPress:)];
+        dubLongPress.minimumPressDuration = 0.35;
+        [_dubToggleBtn addGestureRecognizer:dubLongPress];
+
         UIStackView *btnStack = [[UIStackView alloc] initWithArrangedSubviews:@[_subToggleBtn, _dubToggleBtn]];
         btnStack.translatesAutoresizingMaskIntoConstraints = NO;
         btnStack.axis = UILayoutConstraintAxisHorizontal;
@@ -751,6 +915,38 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
         [_quickToolbar addSubview:btnStack];
         [self addSubview:_quickToolbar];
+
+        // Thanh trượt mini chỉnh âm lượng tiếng gốc (0% - 100%) ngay trên trình phát khi nhấn giữ nút 🔊
+        _volumePopup = [[UIView alloc] init];
+        _volumePopup.translatesAutoresizingMaskIntoConstraints = NO;
+        _volumePopup.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.90];
+        _volumePopup.layer.cornerRadius = 12.0;
+        _volumePopup.hidden = YES;
+
+        UILabel *iconLbl = [[UILabel alloc] init];
+        iconLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        iconLbl.text = @"🔉";
+        iconLbl.font = [UIFont systemFontOfSize:13.0];
+
+        _volumeSlider = [[UISlider alloc] init];
+        _volumeSlider.translatesAutoresizingMaskIntoConstraints = NO;
+        _volumeSlider.minimumValue = 0.0f;
+        _volumeSlider.maximumValue = 100.0f;
+        _volumeSlider.continuous = YES;
+        _volumeSlider.minimumTrackTintColor = [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:1.0];
+        _volumeSlider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.25];
+        [_volumeSlider addTarget:self action:@selector(volumeSliderChanged:) forControlEvents:UIControlEventValueChanged];
+
+        _volumePercentLabel = [[UILabel alloc] init];
+        _volumePercentLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _volumePercentLabel.textColor = [UIColor whiteColor];
+        _volumePercentLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightBold];
+        _volumePercentLabel.textAlignment = NSTextAlignmentRight;
+
+        [_volumePopup addSubview:iconLbl];
+        [_volumePopup addSubview:_volumeSlider];
+        [_volumePopup addSubview:_volumePercentLabel];
+        [self addSubview:_volumePopup];
 
         _bottomConstraint = [_pillBox.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:_customBottomOffset];
         _centerXConstraint = [_pillBox.centerXAnchor constraintEqualToAnchor:self.centerXAnchor constant:_customCenterXOffset];
@@ -776,6 +972,23 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
             [btnStack.trailingAnchor constraintEqualToAnchor:_quickToolbar.trailingAnchor constant:-5.0],
             [_subToggleBtn.widthAnchor constraintEqualToConstant:36.0],
             [_dubToggleBtn.widthAnchor constraintEqualToConstant:36.0],
+
+            [_volumePopup.topAnchor constraintEqualToAnchor:_quickToolbar.bottomAnchor constant:8.0],
+            [_volumePopup.trailingAnchor constraintEqualToAnchor:_quickToolbar.trailingAnchor],
+            [_volumePopup.widthAnchor constraintEqualToConstant:220.0],
+            [_volumePopup.heightAnchor constraintEqualToConstant:40.0],
+
+            [iconLbl.leadingAnchor constraintEqualToAnchor:_volumePopup.leadingAnchor constant:10.0],
+            [iconLbl.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
+            [iconLbl.widthAnchor constraintEqualToConstant:20.0],
+
+            [_volumeSlider.leadingAnchor constraintEqualToAnchor:iconLbl.trailingAnchor constant:6.0],
+            [_volumeSlider.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
+
+            [_volumePercentLabel.leadingAnchor constraintEqualToAnchor:_volumeSlider.trailingAnchor constant:6.0],
+            [_volumePercentLabel.trailingAnchor constraintEqualToAnchor:_volumePopup.trailingAnchor constant:-10.0],
+            [_volumePercentLabel.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
+            [_volumePercentLabel.widthAnchor constraintEqualToConstant:38.0],
         ]];
 
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onControlsVisibility:) name:kViSubControlsNotification object:nil];
@@ -806,6 +1019,12 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || self.alpha < 0.01) return nil;
+    if (!self.volumePopup.hidden && self.volumePopup.alpha > 0.1) {
+        CGPoint ptPopup = [self convertPoint:point toView:self.volumePopup];
+        if (CGRectContainsPoint(self.volumePopup.bounds, ptPopup)) {
+            return [self.volumePopup hitTest:ptPopup withEvent:event] ?: self.volumePopup;
+        }
+    }
     CGPoint ptSub = [self convertPoint:point toView:self.subToggleBtn];
     if (self.quickToolbar.alpha > 0.1 && CGRectContainsPoint(self.subToggleBtn.bounds, ptSub)) {
         return self.subToggleBtn;
@@ -827,8 +1046,12 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     if (!self.window) return;
     BOOL visible = [note.object boolValue];
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!visible && self.volumeSlider.isTracking) return;
         [UIView animateWithDuration:0.2 animations:^{
             self.quickToolbar.alpha = visible ? 1.0 : 0.0;
+            if (!visible) {
+                self.volumePopup.hidden = YES;
+            }
         }];
     });
 }
@@ -852,10 +1075,47 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     if (self.onToggleDub) self.onToggleDub();
 }
 
+- (void)scheduleHideVolumePopup {
+    self.volumePopupToken += 1;
+    NSUInteger token = self.volumePopupToken;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || token != strongSelf.volumePopupToken) return;
+        if (strongSelf.volumeSlider.isTracking) {
+            [strongSelf scheduleHideVolumePopup];
+            return;
+        }
+        strongSelf.volumePopup.hidden = YES;
+    });
+}
+
+- (void)handleDubLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        BOOL nextHidden = !self.volumePopup.hidden;
+        if (!nextHidden) {
+            [self refreshAppearance];
+            self.volumePopup.hidden = NO;
+            [self scheduleHideVolumePopup];
+        } else {
+            self.volumePopup.hidden = YES;
+        }
+    }
+}
+
+- (void)volumeSliderChanged:(UISlider *)sender {
+    NSInteger pct = MAX((NSInteger)0, MIN((NSInteger)100, (NSInteger)lroundf(sender.value)));
+    ViSubSetInt(pct, kPrefOriginalVolume);
+    self.volumePercentLabel.text = [NSString stringWithFormat:@"%ld%%", (long)pct];
+    if (self.onVolumeChanged) self.onVolumeChanged();
+    [self scheduleHideVolumePopup];
+}
+
 - (void)refreshAppearance {
     BOOL subOn = ViSubBool(kPrefSubEnabled);
     BOOL dubOn = ViSubBool(kPrefDubEnabled);
     NSInteger fontSize = MAX((NSInteger)13, ViSubInt(kPrefFontSize));
+    NSInteger pct = ViSubClipVolumePercent();
 
     self.viLabel.font = [UIFont boldSystemFontOfSize:(CGFloat)fontSize];
     self.enLabel.font = [UIFont systemFontOfSize:MAX(11.0, (CGFloat)fontSize * 0.78)];
@@ -866,6 +1126,11 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
     self.dubToggleBtn.backgroundColor = dubOn ? [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.16];
     [self.dubToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+
+    if (!self.volumeSlider.isTracking) {
+        self.volumeSlider.value = (float)pct;
+    }
+    self.volumePercentLabel.text = [NSString stringWithFormat:@"%ld%%", (long)pct];
 
     if (!subOn && !dubOn) {
         self.pillBox.hidden = YES;
@@ -933,7 +1198,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     objc_setAssociatedObject(vc, kViSubIsWatchKey, @(isWatch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return isWatch;
 }
-
 #pragma mark - ViSub Core Manager (Subtitles + Google TTS Dubbing)
 
 @interface ViSubManager : NSObject <AVAudioPlayerDelegate>
@@ -957,7 +1221,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 @property (nonatomic, assign) NSInteger lastSpokenCueIdx;
 @property (nonatomic, assign) NSUInteger speakToken;
 @property (nonatomic, strong) NSMutableArray<NSString *> *pendingAudioChunks;
-@property (nonatomic, assign) BOOL didMuteOriginal;
 @property (nonatomic, assign) BOOL isVideoPaused;
 
 // Bộ nhận diện tốc độ nói nhân vật & đồng bộ thời gian thực
@@ -983,7 +1246,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)onMiniplayerClosed;
 - (void)handleLiveCaptionView:(UIView *)captionView;
 - (void)speakText:(NSString *)text hardDeadline:(NSTimeInterval)hardDeadline fallbackDuration:(NSTimeInterval)fallbackDuration;
-- (void)setOriginalAudioDucking:(BOOL)duck;
 - (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token retryCount:(NSInteger)retryCount;
 - (void)finishCurrentSpeechIfMatchingToken:(NSUInteger)token;
 - (double)currentVideoPlaybackRate;
@@ -1037,8 +1299,8 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 
 - (void)updateClipAudioVolumeState {
     BOOL hasActiveWatch = (self.activePlayerVC != nil && self.currentVideoID.length > 0);
-    BOOL shouldReduce = hasActiveWatch && ViSubBool(kPrefDubEnabled) && !ViSubBool(kPrefMuteOriginal);
-    ViSubUpdateAllClipVolumes(shouldReduce);
+    float scale = (hasActiveWatch && ViSubBool(kPrefDubEnabled)) ? ((float)ViSubClipVolumePercent() / 100.0f) : 1.0f;
+    ViSubUpdateAllClipVolumes(scale);
 }
 
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
@@ -1077,7 +1339,8 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
                 [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã tắt lồng tiếng" duration:1.8];
             } else {
                 weakSelf.lastSpokenCueIdx = -1;
-                [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã bật lồng tiếng Google" duration:2.0];
+                NSString *msg = [NSString stringWithFormat:@"ViSub: Bật lồng tiếng (tiếng gốc %ld%% • giữ 🔊 chỉnh)", (long)ViSubClipVolumePercent()];
+                [weakSelf.overlayView showTemporaryStatus:msg duration:2.5];
                 if (!weakSelf.currentCues.count && weakSelf.activePlayerVC) {
                     weakSelf.trackFetchAttempts = 0;
                     [weakSelf loadSubtitlesForPlayerVC:weakSelf.activePlayerVC];
@@ -1085,6 +1348,9 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
                     [weakSelf onVideoTimeChanged:MAX(0.0, weakSelf.lastVideoTime)];
                 }
             }
+        };
+        existing.onVolumeChanged = ^{
+            [weakSelf updateClipAudioVolumeState];
         };
         [target addSubview:existing];
         [NSLayoutConstraint activateConstraints:@[
@@ -1483,9 +1749,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     NSInteger idx = ViSubFindCueIndex(self.currentCues, timeSec);
     if (idx < 0) {
         [self.overlayView updateWithVi:@"" en:@""];
-        if (!self.isSpeaking && self.didMuteOriginal) {
-            [self setOriginalAudioDucking:NO];
-        }
         return;
     }
 
@@ -1505,8 +1768,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
             NSTimeInterval hardDeadline = [self computeHardDeadlineForCueAtIndex:idx];
             [self speakText:dubText hardDeadline:hardDeadline fallbackDuration:MAX(0.5, cue.endSec - cue.startSec)];
-        } else if (self.didMuteOriginal) {
-            [self setOriginalAudioDucking:NO];
         }
     }
 }
@@ -1514,31 +1775,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 - (void)onSeek {
     [self stopDubbing];
     self.lastSpokenCueIdx = -1;
-}
-
-- (void)setOriginalAudioDucking:(BOOL)duck {
-    YTSingleVideoController *video = self.activePlayerVC.activeVideo;
-    if (!video || ![video respondsToSelector:@selector(setMuted:)]) return;
-
-    @try {
-        if (!ViSubBool(kPrefMuteOriginal)) {
-            if (self.didMuteOriginal) {
-                [video setMuted:NO];
-                self.didMuteOriginal = NO;
-            }
-            return;
-        }
-
-        if (duck && !self.didMuteOriginal) {
-            [video setMuted:YES];
-            self.didMuteOriginal = YES;
-        } else if (!duck && self.didMuteOriginal) {
-            [video setMuted:NO];
-            self.didMuteOriginal = NO;
-        }
-    } @catch (NSException *e) {
-        self.didMuteOriginal = NO;
-    }
 }
 
 - (void)stopDubbing {
@@ -1554,7 +1790,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         [self.audioPlayer stop];
         self.audioPlayer = nil;
     }
-    [self setOriginalAudioDucking:NO];
 }
 
 - (void)speakText:(NSString *)text hardDeadline:(NSTimeInterval)hardDeadline fallbackDuration:(NSTimeInterval)fallbackDuration {
@@ -1564,8 +1799,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     self.isSpeaking = YES;
     self.activeCueHardDeadline = hardDeadline;
     self.activeCueFallbackDuration = fallbackDuration;
-
-    [self setOriginalAudioDucking:YES];
 
     NSArray<NSString *> *chunks = ViSubSplitTextForTts(text, 180);
     [self.pendingAudioChunks removeAllObjects];
@@ -1696,11 +1929,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     if (token != self.speakToken) return;
     self.isSpeaking = NO;
     [self.pendingAudioChunks removeAllObjects];
-
-    NSInteger nextIdx = ViSubFindCueIndex(self.currentCues, self.lastVideoTime);
-    if (!ViSubBool(kPrefDubEnabled) || self.isVideoPaused || nextIdx < 0 || nextIdx == self.lastSpokenCueIdx) {
-        [self setOriginalAudioDucking:NO];
-    }
 }
 
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
@@ -1719,7 +1947,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 @end
 
-#pragma mark - Clip Audio Volume Hooks (80% khi bật ViSub dubbing)
+#pragma mark - Clip Audio Volume Hooks (0% - 100% khi bật ViSub dubbing)
 
 %hook AVSampleBufferAudioRenderer
 
@@ -1727,8 +1955,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     self = %orig;
     if (self) {
         ViSubRegisterAudioTarget(self, 1.0f);
-        if (gViSubShouldReduceClipVolume) {
-            ViSubApplyClipVolumeToTarget(self, YES);
+        float scale = gViSubClipVolumeScale;
+        if (scale < 0.999f) {
+            ViSubApplyClipVolumeToTarget(self, scale);
         }
     }
     return self;
@@ -1740,7 +1969,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         return;
     }
     ViSubRegisterAudioTarget(self, volume);
-    float actual = gViSubShouldReduceClipVolume ? (volume * 0.80f) : volume;
+    float actual = volume * gViSubClipVolumeScale;
     %orig(actual);
 }
 
@@ -1749,8 +1978,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         float curVol = 1.0f;
         @try { curVol = self.volume; } @catch (NSException *e) {}
         ViSubRegisterAudioTarget(self, curVol);
-        if (gViSubShouldReduceClipVolume) {
-            ViSubApplyClipVolumeToTarget(self, YES);
+        float scale = gViSubClipVolumeScale;
+        if (scale < 0.999f) {
+            ViSubApplyClipVolumeToTarget(self, scale);
         }
     }
     %orig;
@@ -1764,8 +1994,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     self = %orig;
     if (self) {
         ViSubRegisterAudioTarget(self, 1.0f);
-        if (gViSubShouldReduceClipVolume) {
-            ViSubApplyClipVolumeToTarget(self, YES);
+        float scale = gViSubClipVolumeScale;
+        if (scale < 0.999f) {
+            ViSubApplyClipVolumeToTarget(self, scale);
         }
     }
     return self;
@@ -1775,8 +2006,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     self = %orig;
     if (self) {
         ViSubRegisterAudioTarget(self, 1.0f);
-        if (gViSubShouldReduceClipVolume) {
-            ViSubApplyClipVolumeToTarget(self, YES);
+        float scale = gViSubClipVolumeScale;
+        if (scale < 0.999f) {
+            ViSubApplyClipVolumeToTarget(self, scale);
         }
     }
     return self;
@@ -1789,8 +2021,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         @try { curVol = self.volume; } @catch (NSException *e) {}
         ViSubRegisterAudioTarget(self, curVol);
     }
-    if (gViSubShouldReduceClipVolume) {
-        ViSubApplyClipVolumeToTarget(self, YES);
+    float scale = gViSubClipVolumeScale;
+    if (scale < 0.999f) {
+        ViSubApplyClipVolumeToTarget(self, scale);
     }
 }
 
@@ -1800,7 +2033,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         return;
     }
     ViSubRegisterAudioTarget(self, volume);
-    float actual = gViSubShouldReduceClipVolume ? (volume * 0.80f) : volume;
+    float actual = volume * gViSubClipVolumeScale;
     %orig(actual);
 }
 
@@ -2132,7 +2365,28 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     [items addObject:fontItem];
 
     [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt (Giọng Google)", @"Tự động đọc phụ đề Tiếng Việt bằng giọng Google tích hợp, tự khớp tốc độ nhân vật", kPrefDubEnabled)];
-    [items addObject:makeSwitch(@"Tắt tiếng gốc khi lồng tiếng", @"Tắt hẳn tiếng video gốc khi giọng Tiếng Việt đang đọc (mặc định tắt, giữ tiếng gốc ở mức 80%)", kPrefMuteOriginal)];
+
+    YTSettingsSectionItem *origVolItem = [ItemClass itemWithTitle:@"Âm lượng tiếng gốc khi lồng tiếng"
+                                                 titleDescription:@"Kéo thanh trượt từ 0% đến 100% (hoặc nhấn giữ nút 🔊 trên video để chỉnh nhanh)"
+                                          accessibilityIdentifier:@"ViSubSettingsItem"
+                                                  detailTextBlock:^NSString *{
+        return [NSString stringWithFormat:@"%ld%%", (long)ViSubClipVolumePercent()];
+    }
+                                                      selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger idx) {
+        (void)cell;
+        (void)idx;
+        ViSubVolumeViewController *volVC = [[ViSubVolumeViewController alloc] init];
+        volVC.modalPresentationStyle = UIModalPresentationOverFullScreen;
+        volVC.modalTransitionStyle = UIModalTransitionStyleCrossDissolve;
+        volVC.onVolumeChanged = ^{
+            [[ViSubManager shared] updateClipAudioVolumeState];
+            [[ViSubManager shared].overlayView refreshAppearance];
+            [settingsVC reloadData];
+        };
+        [settingsVC presentViewController:volVC animated:YES completion:nil];
+        return YES;
+    }];
+    [items addObject:origVolItem];
 
     YTSettingsSectionItem *rateItem = [ItemClass itemWithTitle:@"Tốc độ đọc cơ bản (tự thích ứng)"
                                               titleDescription:nil
