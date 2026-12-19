@@ -7,6 +7,11 @@ static const NSInteger ViSubSection = 8742;
 static const NSInteger ViSubOverlayTag = 87421;
 static NSString *const kViSubControlsNotification = @"ViSubControlsVisibilityChangedNotification";
 static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
+static const void *kViSubRegisteredAudioKey = &kViSubRegisteredAudioKey;
+static const void *kViSubOrigVolumeKey = &kViSubOrigVolumeKey;
+
+static volatile BOOL gViSubShouldReduceClipVolume = NO;
+static __thread BOOL gViSubInternalVolumeSet = NO;
 
 #pragma mark - Forward Declarations (Khớp YouTube iOS runtime)
 
@@ -114,6 +119,66 @@ static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
 @interface YTPlayerResponseObject : NSObject
 - (id)playerData;
 @end
+
+#pragma mark - Clip Audio Volume Helpers (80% khi bật lồng tiếng)
+
+static NSHashTable *ViSubAudioTargets(void) {
+    static NSHashTable *table = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        table = [NSHashTable weakObjectsHashTable];
+    });
+    return table;
+}
+
+static id ViSubAudioLock(void) {
+    static NSObject *lock = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        lock = [[NSObject alloc] init];
+    });
+    return lock;
+}
+
+static void ViSubRegisterAudioTarget(id target, float origVolume) {
+    if (!target) return;
+    objc_setAssociatedObject(target, kViSubOrigVolumeKey, @(origVolume), OBJC_ASSOCIATION_RETAIN);
+    if (!objc_getAssociatedObject(target, kViSubRegisteredAudioKey)) {
+        objc_setAssociatedObject(target, kViSubRegisteredAudioKey, @YES, OBJC_ASSOCIATION_RETAIN);
+        @synchronized (ViSubAudioLock()) {
+            [ViSubAudioTargets() addObject:target];
+        }
+    }
+}
+
+static void ViSubApplyClipVolumeToTarget(id target, BOOL reduce) {
+    if (!target) return;
+    NSNumber *origNum = objc_getAssociatedObject(target, kViSubOrigVolumeKey);
+    float origVol = origNum ? origNum.floatValue : 1.0f;
+    float targetVol = reduce ? (origVol * 0.80f) : origVol;
+    gViSubInternalVolumeSet = YES;
+    @try {
+        if ([target isKindOfClass:[AVSampleBufferAudioRenderer class]]) {
+            ((AVSampleBufferAudioRenderer *)target).volume = targetVol;
+        } else if ([target isKindOfClass:[AVPlayer class]]) {
+            ((AVPlayer *)target).volume = targetVol;
+        }
+    } @catch (NSException *e) {
+    } @finally {
+        gViSubInternalVolumeSet = NO;
+    }
+}
+
+static void ViSubUpdateAllClipVolumes(BOOL reduce) {
+    gViSubShouldReduceClipVolume = reduce;
+    NSArray *snapshot = nil;
+    @synchronized (ViSubAudioLock()) {
+        snapshot = [ViSubAudioTargets() allObjects];
+    }
+    for (id target in snapshot) {
+        ViSubApplyClipVolumeToTarget(target, reduce);
+    }
+}
 
 #pragma mark - Settings Helpers
 
@@ -910,6 +975,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC;
 - (void)loadSubtitlesForPlayerVC:(YTPlayerViewController *)playerVC;
 - (void)applyNativeCaptionVisibility;
+- (void)updateClipAudioVolumeState;
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
 - (void)onSeek;
 - (void)stopDubbing;
@@ -969,6 +1035,12 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     return 1.0;
 }
 
+- (void)updateClipAudioVolumeState {
+    BOOL hasActiveWatch = (self.activePlayerVC != nil && self.currentVideoID.length > 0);
+    BOOL shouldReduce = hasActiveWatch && ViSubBool(kPrefDubEnabled) && !ViSubBool(kPrefMuteOriginal);
+    ViSubUpdateAllClipVolumes(shouldReduce);
+}
+
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
     if (![self isMainWatchPlayerVC:playerVC]) return;
     UIView *target = playerVC.view;
@@ -999,6 +1071,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
             BOOL next = !ViSubBool(kPrefDubEnabled);
             ViSubSetBool(next, kPrefDubEnabled);
             [weakSelf.overlayView refreshAppearance];
+            [weakSelf updateClipAudioVolumeState];
             if (!next) {
                 [weakSelf stopDubbing];
                 [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã tắt lồng tiếng" duration:1.8];
@@ -1071,6 +1144,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         ViSubSetBool(NO, kPrefDubEnabled);
     }
 
+    [self updateClipAudioVolumeState];
     [self.overlayView refreshAppearance];
 
     if (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) {
@@ -1093,6 +1167,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     self.currentCues = nil;
     self.activePlayerVC = nil;
     ViSubSetBool(NO, kPrefDubEnabled);
+    [self updateClipAudioVolumeState];
     [self stopDubbing];
     [self.overlayView refreshAppearance];
 }
@@ -1644,6 +1719,93 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 @end
 
+#pragma mark - Clip Audio Volume Hooks (80% khi bật ViSub dubbing)
+
+%hook AVSampleBufferAudioRenderer
+
+- (instancetype)init {
+    self = %orig;
+    if (self) {
+        ViSubRegisterAudioTarget(self, 1.0f);
+        if (gViSubShouldReduceClipVolume) {
+            ViSubApplyClipVolumeToTarget(self, YES);
+        }
+    }
+    return self;
+}
+
+- (void)setVolume:(float)volume {
+    if (gViSubInternalVolumeSet) {
+        %orig(volume);
+        return;
+    }
+    ViSubRegisterAudioTarget(self, volume);
+    float actual = gViSubShouldReduceClipVolume ? (volume * 0.80f) : volume;
+    %orig(actual);
+}
+
+- (void)enqueueSampleBuffer:(CMSampleBufferRef)sampleBuffer {
+    if (!objc_getAssociatedObject(self, kViSubRegisteredAudioKey)) {
+        float curVol = 1.0f;
+        @try { curVol = self.volume; } @catch (NSException *e) {}
+        ViSubRegisterAudioTarget(self, curVol);
+        if (gViSubShouldReduceClipVolume) {
+            ViSubApplyClipVolumeToTarget(self, YES);
+        }
+    }
+    %orig;
+}
+
+%end
+
+%hook AVPlayer
+
+- (instancetype)init {
+    self = %orig;
+    if (self) {
+        ViSubRegisterAudioTarget(self, 1.0f);
+        if (gViSubShouldReduceClipVolume) {
+            ViSubApplyClipVolumeToTarget(self, YES);
+        }
+    }
+    return self;
+}
+
+- (instancetype)initWithPlayerItem:(AVPlayerItem *)item {
+    self = %orig;
+    if (self) {
+        ViSubRegisterAudioTarget(self, 1.0f);
+        if (gViSubShouldReduceClipVolume) {
+            ViSubApplyClipVolumeToTarget(self, YES);
+        }
+    }
+    return self;
+}
+
+- (void)replaceCurrentItemWithPlayerItem:(AVPlayerItem *)item {
+    %orig;
+    if (!objc_getAssociatedObject(self, kViSubRegisteredAudioKey)) {
+        float curVol = 1.0f;
+        @try { curVol = self.volume; } @catch (NSException *e) {}
+        ViSubRegisterAudioTarget(self, curVol);
+    }
+    if (gViSubShouldReduceClipVolume) {
+        ViSubApplyClipVolumeToTarget(self, YES);
+    }
+}
+
+- (void)setVolume:(float)volume {
+    if (gViSubInternalVolumeSet) {
+        %orig(volume);
+        return;
+    }
+    ViSubRegisterAudioTarget(self, volume);
+    float actual = gViSubShouldReduceClipVolume ? (volume * 0.80f) : volume;
+    %orig(actual);
+}
+
+%end
+
 #pragma mark - YouTube Hooks
 
 %hook YTPlayerView
@@ -1924,6 +2086,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
             ViSubSetBool(enabled, key);
             [[ViSubManager shared].overlayView refreshAppearance];
             [[ViSubManager shared] applyNativeCaptionVisibility];
+            [[ViSubManager shared] updateClipAudioVolumeState];
             if ([key isEqualToString:kPrefDubEnabled] && !enabled) {
                 [[ViSubManager shared] stopDubbing];
             }
@@ -1969,7 +2132,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     [items addObject:fontItem];
 
     [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt (Giọng Google)", @"Tự động đọc phụ đề Tiếng Việt bằng giọng Google tích hợp, tự khớp tốc độ nhân vật", kPrefDubEnabled)];
-    [items addObject:makeSwitch(@"Tắt tiếng gốc khi lồng tiếng", @"Tạm tắt tiếng video gốc khi giọng Tiếng Việt đang đọc", kPrefMuteOriginal)];
+    [items addObject:makeSwitch(@"Tắt tiếng gốc khi lồng tiếng", @"Tắt hẳn tiếng video gốc khi giọng Tiếng Việt đang đọc (mặc định tắt, giữ tiếng gốc ở mức 80%)", kPrefMuteOriginal)];
 
     YTSettingsSectionItem *rateItem = [ItemClass itemWithTitle:@"Tốc độ đọc cơ bản (tự thích ứng)"
                                               titleDescription:nil
