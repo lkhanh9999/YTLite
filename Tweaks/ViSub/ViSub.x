@@ -283,6 +283,11 @@ static NSURLRequest *ViSubCleanRequest(NSURL *url) {
 
 #pragma mark - Text, Speech Pace & Translation Utilities
 
+static BOOL ViSubHasAlphanumeric(NSString *input) {
+    if (!input.length) return NO;
+    return [input rangeOfCharacterFromSet:[NSCharacterSet alphanumericCharacterSet]].location != NSNotFound;
+}
+
 static NSString *ViSubDecodeEntities(NSString *input) {
     if (!input.length) return @"";
     NSString *s = input;
@@ -307,51 +312,56 @@ static NSString *ViSubDecodeEntities(NSString *input) {
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
+static NSString *ViSubStripArrowsAndMusicTags(NSString *input) {
+    if (!input.length) return @"";
+    static NSRegularExpression *musicTagRegex = nil;
+    static NSRegularExpression *arrowRegex = nil;
+    static NSRegularExpression *leadSingleArrowRegex = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        musicTagRegex = [NSRegularExpression regularExpressionWithPattern:@"(\\[[^\\]]*(?:music|song|singing|instrumental|âm\\s*nhạc|nhạc|tiếng\\s*nhạc|nhạc\\s*nền|ca\\s*nhạc)[^\\]]*\\]|\\([^\\)]*(?:music|song|singing|instrumental|âm\\s*nhạc|nhạc|tiếng\\s*nhạc|nhạc\\s*nền|ca\\s*nhạc)[^\\)]*\\)|[♪♫🎵🎶])"
+                                                                 options:NSRegularExpressionCaseInsensitive
+                                                                   error:nil];
+        arrowRegex = [NSRegularExpression regularExpressionWithPattern:@"(>{2,}|<{2,}|[»«]|(?:^|\\s)[><]+(?=\\s|$))"
+                                                              options:0
+                                                                error:nil];
+        leadSingleArrowRegex = [NSRegularExpression regularExpressionWithPattern:@"^\\s*[><]+\\s*"
+                                                                        options:0
+                                                                          error:nil];
+    });
+
+    NSString *s = [musicTagRegex stringByReplacingMatchesInString:input options:0 range:NSMakeRange(0, input.length) withTemplate:@" "];
+    s = [arrowRegex stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@" "];
+    s = [leadSingleArrowRegex stringByReplacingMatchesInString:s options:0 range:NSMakeRange(0, s.length) withTemplate:@" "];
+    while ([s containsString:@"  "]) {
+        s = [s stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    }
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 static NSString *ViSubSanitizeTextForDubbing(NSString *viText, NSString * _Nullable enText) {
     if (!viText.length) return @"";
 
     if (enText.length) {
-        static NSRegularExpression *enMusicRegex = nil;
-        static dispatch_once_t onceEn;
-        dispatch_once(&onceEn, ^{
-            enMusicRegex = [NSRegularExpression regularExpressionWithPattern:@"(\\[\\s*music\\s*\\]|\\(\\s*music\\s*\\)|[♪♫])"
-                                                                   options:NSRegularExpressionCaseInsensitive
-                                                                     error:nil];
-        });
-        NSString *enStripped = [enMusicRegex stringByReplacingMatchesInString:enText
-                                                                      options:0
-                                                                        range:NSMakeRange(0, enText.length)
-                                                                 withTemplate:@""];
-        NSCharacterSet *alnum = [NSCharacterSet alphanumericCharacterSet];
-        if ([enStripped rangeOfCharacterFromSet:alnum].location == NSNotFound) {
+        NSString *enStripped = ViSubStripArrowsAndMusicTags(enText);
+        if (!ViSubHasAlphanumeric(enStripped)) {
             return @"";
         }
     }
 
-    static NSRegularExpression *viMusicRegex = nil;
-    static dispatch_once_t onceVi;
-    dispatch_once(&onceVi, ^{
-        viMusicRegex = [NSRegularExpression regularExpressionWithPattern:@"(\\[\\s*(?:music|âm\\s*nhạc|nhạc|tiếng\\s*nhạc)\\s*\\]|\\(\\s*(?:music|âm\\s*nhạc|nhạc|tiếng\\s*nhạc)\\s*\\)|[♪♫])"
-                                                               options:NSRegularExpressionCaseInsensitive
-                                                                 error:nil];
-    });
+    NSString *cleaned = ViSubStripArrowsAndMusicTags(viText);
+    if (!cleaned.length || !ViSubHasAlphanumeric(cleaned)) return @"";
 
-    NSString *cleaned = [viMusicRegex stringByReplacingMatchesInString:viText
-                                                               options:0
-                                                                 range:NSMakeRange(0, viText.length)
-                                                          withTemplate:@" "];
-    while ([cleaned containsString:@"  "]) {
-        cleaned = [cleaned stringByReplacingOccurrencesOfString:@"  " withString:@" "];
-    }
-    cleaned = [cleaned stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (!cleaned.length) return @"";
-
-    NSCharacterSet *edgeTrim = [NSCharacterSet characterSetWithCharactersInString:@" .,:;!?[]()\"'-"];
+    NSCharacterSet *edgeTrim = [NSCharacterSet characterSetWithCharactersInString:@" .,:;!?[]()\"'-><»«"];
     NSString *bare = [[cleaned stringByTrimmingCharactersInSet:edgeTrim] lowercaseString];
     if ([bare isEqualToString:@"âm nhạc"] ||
         [bare isEqualToString:@"nhạc"] ||
         [bare isEqualToString:@"tiếng nhạc"] ||
-        [bare isEqualToString:@"music"]) {
+        [bare isEqualToString:@"nhạc nền"] ||
+        [bare isEqualToString:@"ca nhạc"] ||
+        [bare isEqualToString:@"music"] ||
+        [bare isEqualToString:@"dấu lớn"] ||
+        [bare isEqualToString:@"dấu lớn dấu lớn"]) {
         return @"";
     }
 
@@ -364,7 +374,7 @@ static double ViSubEstimateCuePace(NSString *enText, NSTimeInterval durationSec)
     static NSRegularExpression *noiseRegex = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        noiseRegex = [NSRegularExpression regularExpressionWithPattern:@"(\\[.*?\\]|\\(.*?\\)|[♪♫])"
+        noiseRegex = [NSRegularExpression regularExpressionWithPattern:@"(\\[.*?\\]|\\(.*?\\)|>{2,}|<{2,}|[♪♫🎵🎶»«])"
                                                                options:0
                                                                  error:nil];
     });
@@ -416,8 +426,8 @@ static NSArray<ViSubCue *> *ViSubParseAndMergeJson3(NSData *data) {
                 [buf appendString:seg[@"utf8"]];
             }
         }
-        NSString *cleaned = ViSubDecodeEntities(buf);
-        if (!cleaned.length) continue;
+        NSString *cleaned = ViSubStripArrowsAndMusicTags(ViSubDecodeEntities(buf));
+        if (!cleaned.length || !ViSubHasAlphanumeric(cleaned)) continue;
 
         double startSec = MAX(0.0, tStartMs.doubleValue / 1000.0);
         NSNumber *dDurMs = ev[@"dDurationMs"];
@@ -1219,15 +1229,18 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 
 @property (nonatomic, assign) BOOL isSpeaking;
 @property (nonatomic, assign) NSInteger lastSpokenCueIdx;
+@property (nonatomic, assign) NSInteger activeSpokenCueIdx;
 @property (nonatomic, assign) NSUInteger speakToken;
 @property (nonatomic, strong) NSMutableArray<NSString *> *pendingAudioChunks;
 @property (nonatomic, assign) BOOL isVideoPaused;
 
-// Bộ nhận diện tốc độ nói nhân vật & đồng bộ thời gian thực
+// Bộ nhận diện tốc độ nói nhân vật & tái đồng bộ tự động khi bỏ qua / trễ nhịp
 @property (nonatomic, assign) double detectedSpeakerPace;
 @property (nonatomic, assign) double smoothedDubRate;
+@property (nonatomic, assign) NSTimeInterval activeCueStartSec;
 @property (nonatomic, assign) NSTimeInterval activeCueHardDeadline;
 @property (nonatomic, assign) NSTimeInterval activeCueFallbackDuration;
+@property (nonatomic, assign) BOOL needsResyncAfterSkip;
 
 @property (nonatomic, weak) YTPlayerViewController *activePlayerVC;
 @property (nonatomic, weak) ViSubOverlayView *overlayView;
@@ -1271,11 +1284,14 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         _livePhraseCache.countLimit = 300;
         _pendingAudioChunks = [NSMutableArray array];
         _lastSpokenCueIdx = -1;
+        _activeSpokenCueIdx = -1;
+        _activeCueStartSec = -1.0;
         _lastVideoTime = -1;
         _lastLiveCaptionTime = -1;
         _lastRetryTime = -10;
         _detectedSpeakerPace = 1.0;
         _smoothedDubRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
+        _needsResyncAfterSkip = NO;
     }
     return self;
 }
@@ -1339,6 +1355,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
                 [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã tắt lồng tiếng" duration:1.8];
             } else {
                 weakSelf.lastSpokenCueIdx = -1;
+                weakSelf.needsResyncAfterSkip = YES;
                 NSString *msg = [NSString stringWithFormat:@"ViSub: Bật lồng tiếng (tiếng gốc %ld%% • giữ 🔊 chỉnh)", (long)ViSubClipVolumePercent()];
                 [weakSelf.overlayView showTemporaryStatus:msg duration:2.5];
                 if (!weakSelf.currentCues.count && weakSelf.activePlayerVC) {
@@ -1397,12 +1414,15 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     if (!isSameObservedVideo) {
         self.currentCues = nil;
         self.lastSpokenCueIdx = -1;
+        self.activeSpokenCueIdx = -1;
+        self.activeCueStartSec = -1.0;
         self.lastVideoTime = -1;
         self.lastLiveEnText = nil;
         self.lastLiveCaptionTime = -1;
         self.isVideoPaused = NO;
         self.detectedSpeakerPace = 1.0;
         self.smoothedDubRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
+        self.needsResyncAfterSkip = NO;
         [self stopDubbing];
         [self.overlayView updateWithVi:@"" en:@""];
 
@@ -1432,6 +1452,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     self.lastObservedVideoID = nil;
     self.currentCues = nil;
     self.activePlayerVC = nil;
+    self.needsResyncAfterSkip = NO;
     ViSubSetBool(NO, kPrefDubEnabled);
     [self updateClipAudioVolumeState];
     [self stopDubbing];
@@ -1652,8 +1673,20 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
     ViSubCollectLabelsText(captionView, lines);
-    NSString *enText = ViSubDecodeEntities([lines componentsJoinedByString:@" "]);
-    if (!enText.length || [enText isEqualToString:self.lastLiveEnText]) return;
+    NSString *rawEn = ViSubDecodeEntities([lines componentsJoinedByString:@" "]);
+    NSString *enText = ViSubStripArrowsAndMusicTags(rawEn);
+
+    // Bỏ qua và im lặng hoàn toàn khi gặp >> hoặc [Music]
+    if (!enText.length || !ViSubHasAlphanumeric(enText)) {
+        if (rawEn.length) {
+            self.lastLiveEnText = @"";
+            self.needsResyncAfterSkip = YES;
+            [self.overlayView updateWithVi:@"" en:@""];
+        }
+        return;
+    }
+
+    if ([enText isEqualToString:self.lastLiveEnText]) return;
 
     NSTimeInterval nowWall = CACurrentMediaTime();
     if (self.lastLiveCaptionTime > 0 && self.lastLiveEnText.length) {
@@ -1672,7 +1705,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         if (ViSubBool(kPrefDubEnabled) && !self.isVideoPaused && !self.isSpeaking) {
             NSString *dubText = ViSubSanitizeTextForDubbing(cachedVi, enText);
             if (dubText.length > 0) {
+                self.activeCueStartSec = MAX(0.0, self.lastVideoTime);
                 [self speakText:dubText hardDeadline:0.0 fallbackDuration:2.8];
+            } else {
+                self.needsResyncAfterSkip = YES;
             }
         }
         return;
@@ -1692,7 +1728,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
                 if (ViSubBool(kPrefDubEnabled) && !strongSelf.isVideoPaused && !strongSelf.isSpeaking) {
                     NSString *dubText = ViSubSanitizeTextForDubbing(vi, enText);
                     if (dubText.length > 0) {
+                        strongSelf.activeCueStartSec = MAX(0.0, strongSelf.lastVideoTime);
                         [strongSelf speakText:dubText hardDeadline:0.0 fallbackDuration:2.8];
+                    } else {
+                        strongSelf.needsResyncAfterSkip = YES;
                     }
                 }
             }
@@ -1749,11 +1788,18 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     NSInteger idx = ViSubFindCueIndex(self.currentCues, timeSec);
     if (idx < 0) {
         [self.overlayView updateWithVi:@"" en:@""];
+        self.needsResyncAfterSkip = YES;
         return;
     }
 
     ViSubCue *cue = self.currentCues[idx];
     [self.overlayView updateWithVi:(cue.viText.length ? cue.viText : @"Đang dịch...") en:cue.enText];
+
+    // Nếu câu cũ bị đọc trễ lấn sang câu mới của nhân vật chính, ngắt phần trễ và kích hoạt tái đồng bộ tốc độ ngay
+    if (self.isSpeaking && self.activeSpokenCueIdx >= 0 && idx > self.activeSpokenCueIdx && self.activeCueHardDeadline > 0.0 && timeSec > self.activeCueHardDeadline + 0.08) {
+        self.needsResyncAfterSkip = YES;
+        [self stopDubbing];
+    }
 
     if (ViSubBool(kPrefDubEnabled) && !self.isVideoPaused && !self.isSpeaking && idx != self.lastSpokenCueIdx && cue.viText.length > 0) {
         self.lastSpokenCueIdx = idx;
@@ -1766,8 +1812,13 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             }
             [self updateDetectedPaceWithCuePace:localPace];
 
+            self.activeSpokenCueIdx = idx;
+            self.activeCueStartSec = cue.startSec;
             NSTimeInterval hardDeadline = [self computeHardDeadlineForCueAtIndex:idx];
             [self speakText:dubText hardDeadline:hardDeadline fallbackDuration:MAX(0.5, cue.endSec - cue.startSec)];
+        } else {
+            // Im lặng và bỏ qua khi gặp >> hoặc [Music], đồng thời kích hoạt tái đồng bộ cho câu nói kế tiếp
+            self.needsResyncAfterSkip = YES;
         }
     }
 }
@@ -1775,11 +1826,14 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 - (void)onSeek {
     [self stopDubbing];
     self.lastSpokenCueIdx = -1;
+    self.needsResyncAfterSkip = YES;
 }
 
 - (void)stopDubbing {
     self.speakToken += 1;
     self.isSpeaking = NO;
+    self.activeSpokenCueIdx = -1;
+    self.activeCueStartSec = -1.0;
     [self.pendingAudioChunks removeAllObjects];
 
     if (self.activeTtsTask) {
@@ -1832,8 +1886,15 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     double paceAdjustedBase = baseRate * (0.72 + 0.28 * self.detectedSpeakerPace) * videoRate;
     double targetRate = MAX(paceAdjustedBase, requiredRateToFit);
 
+    double entryLag = (self.activeCueStartSec >= 0.0) ? MAX(0.0, nowSec - self.activeCueStartSec) : 0.0;
+    BOOL resyncActive = (self.needsResyncAfterSkip || entryLag > 0.18);
+
     double nextRate;
-    if (requiredRateToFit > self.smoothedDubRate) {
+    if (resyncActive) {
+        // Tự động canh chỉnh nhanh lại tốc độ đọc trùng lớp với nhân vật chính sau khi bỏ qua hoặc bị trễ
+        nextRate = targetRate;
+        self.needsResyncAfterSkip = NO;
+    } else if (requiredRateToFit > self.smoothedDubRate) {
         nextRate = MAX(requiredRateToFit, 0.75 * targetRate + 0.25 * self.smoothedDubRate);
     } else if (targetRate > self.smoothedDubRate) {
         nextRate = 0.65 * targetRate + 0.35 * self.smoothedDubRate;
@@ -1841,7 +1902,8 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         nextRate = 0.45 * targetRate + 0.55 * self.smoothedDubRate;
     }
 
-    double finalRate = MAX(0.85, MIN(1.85, nextRate));
+    double maxCap = (resyncActive && requiredRateToFit > 1.85) ? 2.05 : 1.85;
+    double finalRate = MAX(0.85, MIN(maxCap, nextRate));
     self.smoothedDubRate = finalRate;
     return finalRate;
 }
@@ -1853,7 +1915,8 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     }
 
     if (self.activeCueHardDeadline > 0.0 && self.lastVideoTime > self.activeCueHardDeadline + 0.12) {
-        // Câu hiện tại đã quá hạn (do mạng phản hồi chậm), bỏ qua để tránh làm trễ nội dung tiếp theo
+        // Câu hiện tại đã quá hạn (do mạng phản hồi chậm), bỏ qua và kích hoạt tái đồng bộ cho câu sau
+        self.needsResyncAfterSkip = YES;
         [self finishCurrentSpeechIfMatchingToken:token];
         return;
     }
@@ -1898,6 +1961,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             }
 
             if (strongSelf.activeCueHardDeadline > 0.0 && strongSelf.lastVideoTime > strongSelf.activeCueHardDeadline + 0.12) {
+                strongSelf.needsResyncAfterSkip = YES;
                 [strongSelf finishCurrentSpeechIfMatchingToken:token];
                 return;
             }
@@ -1928,6 +1992,8 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 - (void)finishCurrentSpeechIfMatchingToken:(NSUInteger)token {
     if (token != self.speakToken) return;
     self.isSpeaking = NO;
+    self.activeSpokenCueIdx = -1;
+    self.activeCueStartSec = -1.0;
     [self.pendingAudioChunks removeAllObjects];
 }
 
@@ -2194,6 +2260,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
             mgr.isVideoPaused = YES;
             if (mgr.isSpeaking) {
                 mgr.lastSpokenCueIdx = -1;
+                mgr.needsResyncAfterSkip = YES;
             }
             [mgr stopDubbing];
         }
@@ -2224,6 +2291,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
         mgr.isVideoPaused = YES;
         if (mgr.isSpeaking) {
             mgr.lastSpokenCueIdx = -1;
+            mgr.needsResyncAfterSkip = YES;
         }
         [mgr stopDubbing];
     });
