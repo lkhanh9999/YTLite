@@ -280,7 +280,6 @@ static NSURLRequest *ViSubCleanRequest(NSURL *url) {
 
 @implementation ViSubCue
 @end
-
 #pragma mark - Text, Speech Pace & Translation Utilities
 
 static BOOL ViSubHasAlphanumeric(NSString *input) {
@@ -676,6 +675,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         if (completion) completion(outArr);
     }] resume];
 }
+
 #pragma mark - Settings Volume Slider Modal ViewController
 
 @interface ViSubVolumeViewController : UIViewController
@@ -823,7 +823,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 }
 
 @end
-
 #pragma mark - Overlay UI View
 
 @interface ViSubOverlayView : UIView
@@ -1233,6 +1232,8 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 @property (nonatomic, assign) NSUInteger speakToken;
 @property (nonatomic, strong) NSMutableArray<NSString *> *pendingAudioChunks;
 @property (nonatomic, assign) BOOL isVideoPaused;
+@property (nonatomic, assign) NSInteger playingAdvanceCount;
+@property (nonatomic, assign) BOOL didShowMissingTrackToast;
 
 // Bộ nhận diện tốc độ nói nhân vật & tái đồng bộ tự động khi bỏ qua / trễ nhịp
 @property (nonatomic, assign) double detectedSpeakerPace;
@@ -1252,6 +1253,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)loadSubtitlesForPlayerVC:(YTPlayerViewController *)playerVC;
 - (void)applyNativeCaptionVisibility;
 - (void)updateClipAudioVolumeState;
+- (void)ensureAudioSessionActive;
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
 - (void)onSeek;
 - (void)stopDubbing;
@@ -1292,6 +1294,8 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         _detectedSpeakerPace = 1.0;
         _smoothedDubRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
         _needsResyncAfterSkip = NO;
+        _playingAdvanceCount = 0;
+        _didShowMissingTrackToast = NO;
     }
     return self;
 }
@@ -1311,6 +1315,22 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         } @catch (NSException *e) {}
     }
     return 1.0;
+}
+
+- (void)ensureAudioSessionActive {
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    @try {
+        if (![session.category isEqualToString:AVAudioSessionCategoryPlayback]) {
+            [session setCategory:AVAudioSessionCategoryPlayback
+                     withOptions:session.categoryOptions
+                           error:nil];
+        }
+        NSError *actErr = nil;
+        [session setActive:YES error:&actErr];
+        if (actErr) {
+            [self.overlayView showTemporaryStatus:[NSString stringWithFormat:@"ViSub lỗi audio: %ld", (long)actErr.code] duration:2.5];
+        }
+    } @catch (NSException *e) {}
 }
 
 - (void)updateClipAudioVolumeState {
@@ -1338,6 +1358,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
                     [weakSelf.overlayView showTemporaryStatus:@"ViSub: Đã bật phụ đề Tiếng Việt" duration:2.0];
                     if (weakSelf.activePlayerVC) {
                         weakSelf.trackFetchAttempts = 0;
+                        weakSelf.didShowMissingTrackToast = NO;
                         [weakSelf loadSubtitlesForPlayerVC:weakSelf.activePlayerVC];
                     }
                 } else {
@@ -1356,12 +1377,13 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
             } else {
                 weakSelf.lastSpokenCueIdx = -1;
                 weakSelf.needsResyncAfterSkip = YES;
+                weakSelf.didShowMissingTrackToast = NO;
                 NSString *msg = [NSString stringWithFormat:@"ViSub: Bật lồng tiếng (tiếng gốc %ld%% • giữ 🔊 chỉnh)", (long)ViSubClipVolumePercent()];
                 [weakSelf.overlayView showTemporaryStatus:msg duration:2.5];
                 if (!weakSelf.currentCues.count && weakSelf.activePlayerVC) {
                     weakSelf.trackFetchAttempts = 0;
                     [weakSelf loadSubtitlesForPlayerVC:weakSelf.activePlayerVC];
-                } else if (weakSelf.currentCues.count > 0 && !weakSelf.isVideoPaused) {
+                } else if (weakSelf.currentCues.count > 0) {
                     [weakSelf onVideoTimeChanged:MAX(0.0, weakSelf.lastVideoTime)];
                 }
             }
@@ -1420,6 +1442,8 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         self.lastLiveEnText = nil;
         self.lastLiveCaptionTime = -1;
         self.isVideoPaused = NO;
+        self.playingAdvanceCount = 0;
+        self.didShowMissingTrackToast = NO;
         self.detectedSpeakerPace = 1.0;
         self.smoothedDubRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
         self.needsResyncAfterSkip = NO;
@@ -1448,6 +1472,8 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)onMiniplayerClosed {
     self.generationToken += 1;
     self.isVideoPaused = NO;
+    self.playingAdvanceCount = 0;
+    self.didShowMissingTrackToast = NO;
     self.currentVideoID = nil;
     self.lastObservedVideoID = nil;
     self.currentCues = nil;
@@ -1515,6 +1541,10 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     NSString *baseUrl = [self extractEnglishBaseUrlFromPlayerVC:playerVC];
     if (!baseUrl.length) {
         self.trackFetchAttempts += 1;
+        if (ViSubBool(kPrefDubEnabled) && self.trackFetchAttempts >= 2 && !self.nativeCaptionView && !self.didShowMissingTrackToast) {
+            self.didShowMissingTrackToast = YES;
+            [self.overlayView showTemporaryStatus:@"ViSub: Không có phụ đề EN (bật nút [CC] nếu có)" duration:2.8];
+        }
         return;
     }
 
@@ -1764,6 +1794,16 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec {
     if (self.lastVideoTime >= 0 && fabs(timeSec - self.lastVideoTime) > 1.5) {
         [self onSeek];
+    } else if (self.lastVideoTime >= 0) {
+        NSTimeInterval delta = timeSec - self.lastVideoTime;
+        if (delta > 0.03 && delta < 1.0) {
+            self.playingAdvanceCount += 1;
+            if (self.isVideoPaused && self.playingAdvanceCount >= 2) {
+                self.isVideoPaused = NO;
+            }
+        } else if (fabs(delta) <= 0.001) {
+            self.playingAdvanceCount = 0;
+        }
     }
     self.lastVideoTime = timeSec;
 
@@ -1826,6 +1866,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 - (void)onSeek {
     [self stopDubbing];
     self.lastSpokenCueIdx = -1;
+    self.playingAdvanceCount = 0;
     self.needsResyncAfterSkip = YES;
 }
 
@@ -1955,6 +1996,9 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
                         }
                     });
                 } else {
+                    if (statusCode == 429) {
+                        [strongSelf.overlayView showTemporaryStatus:@"ViSub: Google TTS tạm giới hạn (429)" duration:2.5];
+                    }
                     [strongSelf playNextGoogleTtsChunkWithToken:token retryCount:0];
                 }
                 return;
@@ -1975,7 +2019,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
             double adaptiveRate = [strongSelf computeAdaptiveRateForAudioDuration:player.duration chunkLength:chunk.length];
 
-            [[AVAudioSession sharedInstance] setActive:YES error:nil];
+            [strongSelf ensureAudioSessionActive];
             player.delegate = strongSelf;
             player.enableRate = YES;
             player.rate = (float)adaptiveRate;
@@ -2012,7 +2056,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 }
 
 @end
-
 #pragma mark - Clip Audio Volume Hooks (0% - 100% khi bật ViSub dubbing)
 
 %hook AVSampleBufferAudioRenderer
@@ -2258,6 +2301,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
         ViSubManager *mgr = [ViSubManager shared];
         if (mgr.activePlayerVC == self) {
             mgr.isVideoPaused = YES;
+            mgr.playingAdvanceCount = 0;
             if (mgr.isSpeaking) {
                 mgr.lastSpokenCueIdx = -1;
                 mgr.needsResyncAfterSkip = YES;
@@ -2289,6 +2333,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     dispatch_async(dispatch_get_main_queue(), ^{
         ViSubManager *mgr = [ViSubManager shared];
         mgr.isVideoPaused = YES;
+        mgr.playingAdvanceCount = 0;
         if (mgr.isSpeaking) {
             mgr.lastSpokenCueIdx = -1;
             mgr.needsResyncAfterSkip = YES;
