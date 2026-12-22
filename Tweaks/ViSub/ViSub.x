@@ -9,9 +9,15 @@ static NSString *const kViSubControlsNotification = @"ViSubControlsVisibilityCha
 static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
 static const void *kViSubRegisteredAudioKey = &kViSubRegisteredAudioKey;
 static const void *kViSubOrigVolumeKey = &kViSubOrigVolumeKey;
+static const void *kViSubUtteranceTokenKey = &kViSubUtteranceTokenKey;
 
 static volatile float gViSubClipVolumeScale = 1.0f;
 static __thread BOOL gViSubInternalVolumeSet = NO;
+
+typedef NS_ENUM(NSInteger, ViSubVoiceMode) {
+    ViSubVoiceModeGoogle = 0, // Giọng Google TTS tích hợp sẵn
+    ViSubVoiceModeLinh = 1,   // Chỉ giọng Linh (Nâng cao) mặc định của iOS
+};
 
 #pragma mark - Forward Declarations (Khớp YouTube iOS runtime)
 
@@ -181,7 +187,6 @@ static void ViSubUpdateAllClipVolumes(float scale) {
         ViSubApplyClipVolumeToTarget(target, clampedScale);
     }
 }
-
 #pragma mark - Settings Helpers
 
 static NSString *const kPrefSubEnabled = @"ViSub_Enabled";
@@ -191,6 +196,7 @@ static NSString *const kPrefFontSize = @"ViSub_FontSize";
 static NSString *const kPrefDubEnabled = @"ViSub_DubEnabled";
 static NSString *const kPrefDubRate = @"ViSub_DubRate";
 static NSString *const kPrefOriginalVolume = @"ViSub_OriginalVolume";
+static NSString *const kPrefVoiceMode = @"ViSub_VoiceMode";
 
 static void ViSubInitDefaults(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -202,6 +208,7 @@ static void ViSubInitDefaults(void) {
         kPrefDubEnabled: @NO,
         kPrefDubRate: @(1.15),
         kPrefOriginalVolume: @(80),
+        kPrefVoiceMode: @(ViSubVoiceModeGoogle),
     }];
 }
 
@@ -246,6 +253,15 @@ static void ViSubSetDouble(double val, NSString *key) {
     [[NSUserDefaults standardUserDefaults] setDouble:val forKey:key];
 }
 
+static ViSubVoiceMode ViSubCurrentVoiceMode(void) {
+    NSInteger raw = ViSubInt(kPrefVoiceMode);
+    return (raw == ViSubVoiceModeLinh) ? ViSubVoiceModeLinh : ViSubVoiceModeGoogle;
+}
+
+static void ViSubSetVoiceMode(ViSubVoiceMode mode) {
+    ViSubSetInt((NSInteger)mode, kPrefVoiceMode);
+}
+
 static NSInteger ViSubClipVolumePercent(void) {
     NSNumber *val = [[NSUserDefaults standardUserDefaults] objectForKey:kPrefOriginalVolume];
     if (!val) return 80;
@@ -266,6 +282,80 @@ static NSURLRequest *ViSubCleanRequest(NSURL *url) {
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:12.0];
     [req setValue:@"Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1" forHTTPHeaderField:@"User-Agent"];
     return req;
+}
+
+#pragma mark - iOS Linh (Enhanced / Nâng cao) Voice Helpers
+
+static BOOL ViSubIsEnhancedLinhVoice(AVSpeechSynthesisVoice *voice) {
+    if (!voice) return NO;
+    NSString *lang = [voice.language lowercaseString] ?: @"";
+    NSString *name = [voice.name lowercaseString] ?: @"";
+    NSString *ident = [voice.identifier lowercaseString] ?: @"";
+
+    if (![lang hasPrefix:@"vi"]) return NO;
+    if (![name containsString:@"linh"] && ![ident containsString:@"linh"]) return NO;
+
+    // Loại bỏ tuyệt đối bản thường (compact / 1,8 MB)
+    if ([ident containsString:@"compact"]) return NO;
+
+    BOOL isEnhanced = (voice.quality == AVSpeechSynthesisVoiceQualityEnhanced) || [ident containsString:@"enhanced"];
+    return isEnhanced;
+}
+
+static AVSpeechSynthesisVoice * _Nullable ViSubFindLinhEnhancedVoice(void) {
+    @try {
+        // Ưu tiên định danh chính xác trên iOS 16.6.1
+        AVSpeechSynthesisVoice *direct = [AVSpeechSynthesisVoice voiceWithIdentifier:@"com.apple.voice.enhanced.vi-VN.Linh"];
+        if (ViSubIsEnhancedLinhVoice(direct)) {
+            return direct;
+        }
+
+        // Dự phòng quét danh sách giọng đã cài trên máy (vẫn chỉ nhận bản Enhanced)
+        for (AVSpeechSynthesisVoice *voice in [AVSpeechSynthesisVoice speechVoices]) {
+            if (ViSubIsEnhancedLinhVoice(voice)) {
+                return voice;
+            }
+        }
+    } @catch (NSException *e) {
+    }
+    return nil;
+}
+
+static BOOL ViSubIsLinhEnhancedAvailable(void) {
+    return (ViSubFindLinhEnhancedVoice() != nil);
+}
+
+static double ViSubEstimateVietnameseDuration(NSString *text) {
+    if (!text.length) return 0.5;
+    NSArray<NSString *> *parts = [text componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSUInteger wordCount = 0;
+    NSUInteger charCount = 0;
+    for (NSString *w in parts) {
+        if (w.length > 0) {
+            wordCount += 1;
+            charCount += w.length;
+        }
+    }
+    if (wordCount == 0) return 0.5;
+
+    // Giọng Việt tự nhiên (Linh Nâng cao) ở tốc độ chuẩn: ~3.7 từ/giây, ~15 ký tự/giây
+    double byWords = (double)wordCount / 3.7;
+    double byChars = (double)charCount / 15.0;
+    return MAX(0.35, 0.6 * byWords + 0.4 * byChars);
+}
+
+static float ViSubMapAdaptiveRateToAVSpeechRate(double adaptiveRate) {
+    // AVSpeechUtteranceDefaultSpeechRate (~0.5) ~ 1.0x
+    double defaultRate = (double)AVSpeechUtteranceDefaultSpeechRate;
+    double mapped;
+    if (adaptiveRate <= 1.0) {
+        mapped = defaultRate * (0.72 + 0.28 * adaptiveRate);
+    } else {
+        mapped = defaultRate + (adaptiveRate - 1.0) * 0.20;
+    }
+    double minR = (double)AVSpeechUtteranceMinimumSpeechRate;
+    double maxR = (double)AVSpeechUtteranceMaximumSpeechRate;
+    return (float)MAX(minR, MIN(maxR, mapped));
 }
 
 #pragma mark - Subtitle Cue Model
@@ -395,7 +485,6 @@ static double ViSubEstimateCuePace(NSString *enText, NSTimeInterval durationSec)
     }
     if (wordCount == 0) return 1.0;
 
-    // Tốc độ nói tiếng Anh tự nhiên trung bình: ~2.45 từ/giây, ~13.2 ký tự/giây
     double wpsRatio = ((double)wordCount / durationSec) / 2.45;
     double cpsRatio = ((double)charCount / durationSec) / 13.2;
     double combined = 0.6 * wpsRatio + 0.4 * cpsRatio;
@@ -675,7 +764,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         if (completion) completion(outArr);
     }] resume];
 }
-
 #pragma mark - Settings Volume Slider Modal ViewController
 
 @interface ViSubVolumeViewController : UIViewController
@@ -835,6 +923,8 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, strong) UIView *volumePopup;
 @property (nonatomic, strong) UISlider *volumeSlider;
 @property (nonatomic, strong) UILabel *volumePercentLabel;
+@property (nonatomic, strong) UIButton *voiceGoogleBtn;
+@property (nonatomic, strong) UIButton *voiceLinhBtn;
 @property (nonatomic, assign) NSUInteger volumePopupToken;
 @property (nonatomic, strong) NSLayoutConstraint *bottomConstraint;
 @property (nonatomic, strong) NSLayoutConstraint *centerXConstraint;
@@ -844,6 +934,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, copy) void (^onToggleSub)(void);
 @property (nonatomic, copy) void (^onToggleDub)(void);
 @property (nonatomic, copy) void (^onVolumeChanged)(void);
+@property (nonatomic, copy) void (^onSelectVoiceMode)(ViSubVoiceMode mode);
 - (void)updateWithVi:(NSString *)viText en:(NSString *)enText;
 - (void)showTemporaryStatus:(NSString *)msg duration:(NSTimeInterval)seconds;
 - (void)refreshAppearance;
@@ -925,11 +1016,13 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
         [_quickToolbar addSubview:btnStack];
         [self addSubview:_quickToolbar];
 
-        // Thanh trượt mini chỉnh âm lượng tiếng gốc (0% - 100%) ngay trên trình phát khi nhấn giữ nút 🔊
+        // Popup nhấn giữ nút 🔊 (5 giây tự ẩn): chỉnh âm lượng gốc + chuyển giọng Google / Linh (Nâng cao)
         _volumePopup = [[UIView alloc] init];
         _volumePopup.translatesAutoresizingMaskIntoConstraints = NO;
-        _volumePopup.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.90];
+        _volumePopup.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.92];
         _volumePopup.layer.cornerRadius = 12.0;
+        _volumePopup.layer.borderWidth = 0.5;
+        _volumePopup.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
         _volumePopup.hidden = YES;
 
         UILabel *iconLbl = [[UILabel alloc] init];
@@ -952,9 +1045,42 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
         _volumePercentLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightBold];
         _volumePercentLabel.textAlignment = NSTextAlignmentRight;
 
+        UIView *divider = [[UIView alloc] init];
+        divider.translatesAutoresizingMaskIntoConstraints = NO;
+        divider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+
+        UILabel *voiceTitleLbl = [[UILabel alloc] init];
+        voiceTitleLbl.translatesAutoresizingMaskIntoConstraints = NO;
+        voiceTitleLbl.text = @"Giọng:";
+        voiceTitleLbl.textColor = [UIColor colorWithWhite:0.9 alpha:0.9];
+        voiceTitleLbl.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+
+        _voiceGoogleBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        _voiceGoogleBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [_voiceGoogleBtn setTitle:@"Google" forState:UIControlStateNormal];
+        _voiceGoogleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+        _voiceGoogleBtn.layer.cornerRadius = 8.0;
+        [_voiceGoogleBtn addTarget:self action:@selector(didTapVoiceGoogle) forControlEvents:UIControlEventTouchUpInside];
+
+        _voiceLinhBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        _voiceLinhBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [_voiceLinhBtn setTitle:@"Linh (NC)" forState:UIControlStateNormal];
+        _voiceLinhBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+        _voiceLinhBtn.layer.cornerRadius = 8.0;
+        [_voiceLinhBtn addTarget:self action:@selector(didTapVoiceLinh) forControlEvents:UIControlEventTouchUpInside];
+
+        UIStackView *voiceStack = [[UIStackView alloc] initWithArrangedSubviews:@[_voiceGoogleBtn, _voiceLinhBtn]];
+        voiceStack.translatesAutoresizingMaskIntoConstraints = NO;
+        voiceStack.axis = UILayoutConstraintAxisHorizontal;
+        voiceStack.spacing = 6.0;
+        voiceStack.distribution = UIStackViewDistributionFillEqually;
+
         [_volumePopup addSubview:iconLbl];
         [_volumePopup addSubview:_volumeSlider];
         [_volumePopup addSubview:_volumePercentLabel];
+        [_volumePopup addSubview:divider];
+        [_volumePopup addSubview:voiceTitleLbl];
+        [_volumePopup addSubview:voiceStack];
         [self addSubview:_volumePopup];
 
         _bottomConstraint = [_pillBox.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:_customBottomOffset];
@@ -970,7 +1096,6 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
             _centerXConstraint,
             [_pillBox.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:0.88],
 
-            // Đặt thanh nút [VI] [🔊] ngay bên dưới cụm nút CC và Cài đặt ở góc trên bên phải
             [_quickToolbar.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:50.0],
             [_quickToolbar.trailingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
             [_quickToolbar.heightAnchor constraintEqualToConstant:28.0],
@@ -984,20 +1109,36 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
             [_volumePopup.topAnchor constraintEqualToAnchor:_quickToolbar.bottomAnchor constant:8.0],
             [_volumePopup.trailingAnchor constraintEqualToAnchor:_quickToolbar.trailingAnchor],
-            [_volumePopup.widthAnchor constraintEqualToConstant:220.0],
-            [_volumePopup.heightAnchor constraintEqualToConstant:40.0],
+            [_volumePopup.widthAnchor constraintEqualToConstant:248.0],
+            [_volumePopup.heightAnchor constraintEqualToConstant:84.0],
 
             [iconLbl.leadingAnchor constraintEqualToAnchor:_volumePopup.leadingAnchor constant:10.0],
-            [iconLbl.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
+            [iconLbl.topAnchor constraintEqualToAnchor:_volumePopup.topAnchor constant:10.0],
             [iconLbl.widthAnchor constraintEqualToConstant:20.0],
+            [iconLbl.heightAnchor constraintEqualToConstant:22.0],
 
             [_volumeSlider.leadingAnchor constraintEqualToAnchor:iconLbl.trailingAnchor constant:6.0],
-            [_volumeSlider.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
+            [_volumeSlider.centerYAnchor constraintEqualToAnchor:iconLbl.centerYAnchor],
 
             [_volumePercentLabel.leadingAnchor constraintEqualToAnchor:_volumeSlider.trailingAnchor constant:6.0],
             [_volumePercentLabel.trailingAnchor constraintEqualToAnchor:_volumePopup.trailingAnchor constant:-10.0],
-            [_volumePercentLabel.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
+            [_volumePercentLabel.centerYAnchor constraintEqualToAnchor:iconLbl.centerYAnchor],
             [_volumePercentLabel.widthAnchor constraintEqualToConstant:38.0],
+
+            [divider.topAnchor constraintEqualToAnchor:iconLbl.bottomAnchor constant:8.0],
+            [divider.leadingAnchor constraintEqualToAnchor:_volumePopup.leadingAnchor constant:10.0],
+            [divider.trailingAnchor constraintEqualToAnchor:_volumePopup.trailingAnchor constant:-10.0],
+            [divider.heightAnchor constraintEqualToConstant:0.5],
+
+            [voiceTitleLbl.leadingAnchor constraintEqualToAnchor:_volumePopup.leadingAnchor constant:10.0],
+            [voiceTitleLbl.topAnchor constraintEqualToAnchor:divider.bottomAnchor constant:8.0],
+            [voiceTitleLbl.widthAnchor constraintEqualToConstant:42.0],
+            [voiceTitleLbl.heightAnchor constraintEqualToConstant:28.0],
+
+            [voiceStack.leadingAnchor constraintEqualToAnchor:voiceTitleLbl.trailingAnchor constant:6.0],
+            [voiceStack.trailingAnchor constraintEqualToAnchor:_volumePopup.trailingAnchor constant:-10.0],
+            [voiceStack.centerYAnchor constraintEqualToAnchor:voiceTitleLbl.centerYAnchor],
+            [voiceStack.heightAnchor constraintEqualToConstant:28.0],
         ]];
 
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onControlsVisibility:) name:kViSubControlsNotification object:nil];
@@ -1028,7 +1169,7 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || self.alpha < 0.01) return nil;
-    if (!self.volumePopup.hidden && self.volumePopup.alpha > 0.1) {
+    if (!self.volumePopup.hidden && self.volumePopup.alpha > 0.05) {
         CGPoint ptPopup = [self convertPoint:point toView:self.volumePopup];
         if (CGRectContainsPoint(self.volumePopup.bounds, ptPopup)) {
             return [self.volumePopup hitTest:ptPopup withEvent:event] ?: self.volumePopup;
@@ -1055,12 +1196,9 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     if (!self.window) return;
     BOOL visible = [note.object boolValue];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!visible && self.volumeSlider.isTracking) return;
+        if (!visible && (self.volumeSlider.isTracking || !self.volumePopup.hidden)) return;
         [UIView animateWithDuration:0.2 animations:^{
             self.quickToolbar.alpha = visible ? 1.0 : 0.0;
-            if (!visible) {
-                self.volumePopup.hidden = YES;
-            }
         }];
     });
 }
@@ -1084,30 +1222,54 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     if (self.onToggleDub) self.onToggleDub();
 }
 
+- (void)didTapVoiceGoogle {
+    if (self.onSelectVoiceMode) self.onSelectVoiceMode(ViSubVoiceModeGoogle);
+    [self refreshAppearance];
+    [self scheduleHideVolumePopup];
+}
+
+- (void)didTapVoiceLinh {
+    if (self.onSelectVoiceMode) self.onSelectVoiceMode(ViSubVoiceModeLinh);
+    [self refreshAppearance];
+    [self scheduleHideVolumePopup];
+}
+
 - (void)scheduleHideVolumePopup {
     self.volumePopupToken += 1;
     NSUInteger token = self.volumePopupToken;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf || token != strongSelf.volumePopupToken) return;
         if (strongSelf.volumeSlider.isTracking) {
             [strongSelf scheduleHideVolumePopup];
             return;
         }
-        strongSelf.volumePopup.hidden = YES;
+        [UIView animateWithDuration:0.22 animations:^{
+            strongSelf.volumePopup.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            (void)finished;
+            if (token == strongSelf.volumePopupToken) {
+                strongSelf.volumePopup.hidden = YES;
+                strongSelf.volumePopup.alpha = 1.0;
+            }
+        }];
     });
 }
 
 - (void)handleDubLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state == UIGestureRecognizerStateBegan) {
-        BOOL nextHidden = !self.volumePopup.hidden;
-        if (!nextHidden) {
+        BOOL shouldShow = self.volumePopup.hidden || self.volumePopup.alpha < 0.05;
+        if (shouldShow) {
             [self refreshAppearance];
             self.volumePopup.hidden = NO;
+            self.volumePopup.alpha = 1.0;
+            self.quickToolbar.alpha = 1.0;
             [self scheduleHideVolumePopup];
         } else {
+            self.volumePopupToken += 1;
             self.volumePopup.hidden = YES;
+            self.volumePopup.alpha = 1.0;
         }
     }
 }
@@ -1125,6 +1287,10 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     BOOL dubOn = ViSubBool(kPrefDubEnabled);
     NSInteger fontSize = MAX((NSInteger)13, ViSubInt(kPrefFontSize));
     NSInteger pct = ViSubClipVolumePercent();
+    ViSubVoiceMode mode = ViSubCurrentVoiceMode();
+
+    UIColor *activeBlue = [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:0.95];
+    UIColor *inactiveBg = [UIColor colorWithWhite:1.0 alpha:0.15];
 
     self.viLabel.font = [UIFont boldSystemFontOfSize:(CGFloat)fontSize];
     self.enLabel.font = [UIFont systemFontOfSize:MAX(11.0, (CGFloat)fontSize * 0.78)];
@@ -1133,8 +1299,14 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     self.subToggleBtn.backgroundColor = subOn ? [UIColor colorWithRed:1.0 green:0.0 blue:0.2 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.16];
     [self.subToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
 
-    self.dubToggleBtn.backgroundColor = dubOn ? [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.16];
+    self.dubToggleBtn.backgroundColor = dubOn ? activeBlue : [UIColor colorWithWhite:1.0 alpha:0.16];
     [self.dubToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+
+    self.voiceGoogleBtn.backgroundColor = (mode == ViSubVoiceModeGoogle) ? activeBlue : inactiveBg;
+    [self.voiceGoogleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+
+    self.voiceLinhBtn.backgroundColor = (mode == ViSubVoiceModeLinh) ? activeBlue : inactiveBg;
+    [self.voiceLinhBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
 
     if (!self.volumeSlider.isTracking) {
         self.volumeSlider.value = (float)pct;
@@ -1207,10 +1379,12 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     objc_setAssociatedObject(vc, kViSubIsWatchKey, @(isWatch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return isWatch;
 }
-#pragma mark - ViSub Core Manager (Subtitles + Google TTS Dubbing)
+#pragma mark - ViSub Core Manager (Subtitles + Google TTS / Linh Enhanced Dubbing)
 
-@interface ViSubManager : NSObject <AVAudioPlayerDelegate>
+@interface ViSubManager : NSObject <AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate>
 @property (nonatomic, strong) AVAudioPlayer *audioPlayer;
+@property (nonatomic, strong) AVSpeechSynthesizer *speechSynthesizer;
+@property (nonatomic, strong) AVSpeechUtterance *activeUtterance;
 @property (nonatomic, strong) NSURLSessionDataTask *activeTtsTask;
 @property (nonatomic, strong) NSCache<NSString *, NSArray<ViSubCue *> *> *videoCueCache;
 @property (nonatomic, strong) NSCache<NSString *, NSString *> *livePhraseCache;
@@ -1234,8 +1408,8 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 @property (nonatomic, assign) BOOL isVideoPaused;
 @property (nonatomic, assign) NSInteger playingAdvanceCount;
 @property (nonatomic, assign) BOOL didShowMissingTrackToast;
+@property (nonatomic, assign) BOOL didWarnMissingLinh;
 
-// Bộ nhận diện tốc độ nói nhân vật & tái đồng bộ tự động khi bỏ qua / trễ nhịp
 @property (nonatomic, assign) double detectedSpeakerPace;
 @property (nonatomic, assign) double smoothedDubRate;
 @property (nonatomic, assign) NSTimeInterval activeCueStartSec;
@@ -1254,6 +1428,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)applyNativeCaptionVisibility;
 - (void)updateClipAudioVolumeState;
 - (void)ensureAudioSessionActive;
+- (void)selectVoiceMode:(ViSubVoiceMode)mode;
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
 - (void)onSeek;
 - (void)stopDubbing;
@@ -1262,6 +1437,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)handleLiveCaptionView:(UIView *)captionView;
 - (void)speakText:(NSString *)text hardDeadline:(NSTimeInterval)hardDeadline fallbackDuration:(NSTimeInterval)fallbackDuration;
 - (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token retryCount:(NSInteger)retryCount;
+- (void)playNextLinhChunkWithToken:(NSUInteger)token;
 - (void)finishCurrentSpeechIfMatchingToken:(NSUInteger)token;
 - (double)currentVideoPlaybackRate;
 @end
@@ -1285,6 +1461,12 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         _livePhraseCache = [[NSCache alloc] init];
         _livePhraseCache.countLimit = 300;
         _pendingAudioChunks = [NSMutableArray array];
+        _speechSynthesizer = [[AVSpeechSynthesizer alloc] init];
+        _speechSynthesizer.delegate = self;
+        @try {
+            _speechSynthesizer.usesApplicationAudioSession = YES;
+        } @catch (NSException *e) {
+        }
         _lastSpokenCueIdx = -1;
         _activeSpokenCueIdx = -1;
         _activeCueStartSec = -1.0;
@@ -1296,6 +1478,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         _needsResyncAfterSkip = NO;
         _playingAdvanceCount = 0;
         _didShowMissingTrackToast = NO;
+        _didWarnMissingLinh = NO;
     }
     return self;
 }
@@ -1339,6 +1522,36 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     ViSubUpdateAllClipVolumes(scale);
 }
 
+- (void)selectVoiceMode:(ViSubVoiceMode)mode {
+    if (mode == ViSubVoiceModeLinh) {
+        if (!ViSubFindLinhEnhancedVoice()) {
+            ViSubSetVoiceMode(ViSubVoiceModeGoogle);
+            [self.overlayView refreshAppearance];
+            [self.overlayView showTemporaryStatus:@"ViSub: Chưa tải giọng Linh (Nâng cao) trong Cài đặt iOS" duration:3.0];
+            return;
+        }
+    }
+
+    ViSubSetVoiceMode(mode);
+    self.didWarnMissingLinh = NO;
+    [self stopDubbing];
+    [self.overlayView refreshAppearance];
+
+    NSString *voiceName = (mode == ViSubVoiceModeLinh) ? @"Linh (Nâng cao)" : @"Google TTS";
+    [self.overlayView showTemporaryStatus:[NSString stringWithFormat:@"ViSub: Đã chọn giọng %@", voiceName] duration:2.0];
+
+    if (ViSubBool(kPrefDubEnabled) && !self.isVideoPaused) {
+        self.lastSpokenCueIdx = -1;
+        self.needsResyncAfterSkip = YES;
+        if (self.currentCues.count > 0) {
+            [self onVideoTimeChanged:MAX(0.0, self.lastVideoTime)];
+        } else if (self.nativeCaptionView) {
+            self.lastLiveEnText = @"";
+            [self handleLiveCaptionView:self.nativeCaptionView];
+        }
+    }
+}
+
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
     if (![self isMainWatchPlayerVC:playerVC]) return;
     UIView *target = playerVC.view;
@@ -1378,7 +1591,9 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
                 weakSelf.lastSpokenCueIdx = -1;
                 weakSelf.needsResyncAfterSkip = YES;
                 weakSelf.didShowMissingTrackToast = NO;
-                NSString *msg = [NSString stringWithFormat:@"ViSub: Bật lồng tiếng (tiếng gốc %ld%% • giữ 🔊 chỉnh)", (long)ViSubClipVolumePercent()];
+                weakSelf.didWarnMissingLinh = NO;
+                NSString *voiceLabel = (ViSubCurrentVoiceMode() == ViSubVoiceModeLinh) ? @"Linh NC" : @"Google";
+                NSString *msg = [NSString stringWithFormat:@"ViSub: Bật %@ (gốc %ld%% • giữ 🔊 chỉnh)", voiceLabel, (long)ViSubClipVolumePercent()];
                 [weakSelf.overlayView showTemporaryStatus:msg duration:2.5];
                 if (!weakSelf.currentCues.count && weakSelf.activePlayerVC) {
                     weakSelf.trackFetchAttempts = 0;
@@ -1390,6 +1605,9 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         };
         existing.onVolumeChanged = ^{
             [weakSelf updateClipAudioVolumeState];
+        };
+        existing.onSelectVoiceMode = ^(ViSubVoiceMode mode) {
+            [weakSelf selectVoiceMode:mode];
         };
         [target addSubview:existing];
         [NSLayoutConstraint activateConstraints:@[
@@ -1423,7 +1641,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 
     if (!vid.length || samePlayerAndVideo) return;
 
-    // Nếu trùng với video đang xem trước khi xoay ngang/dọc hoặc chuyển container, giữ nguyên trạng thái bật ViSub
     BOOL isSameObservedVideo = (self.lastObservedVideoID.length && [vid isEqualToString:self.lastObservedVideoID]);
 
     self.currentVideoID = vid;
@@ -1444,13 +1661,13 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         self.isVideoPaused = NO;
         self.playingAdvanceCount = 0;
         self.didShowMissingTrackToast = NO;
+        self.didWarnMissingLinh = NO;
         self.detectedSpeakerPace = 1.0;
         self.smoothedDubRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
         self.needsResyncAfterSkip = NO;
         [self stopDubbing];
         [self.overlayView updateWithVi:@"" en:@""];
 
-        // Chỉ tắt lồng tiếng khi mở một clip mới hoàn toàn (không tắt khi xoay màn hình ngang/dọc)
         ViSubSetBool(NO, kPrefDubEnabled);
     }
 
@@ -1463,7 +1680,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 }
 
 - (void)onMiniplayerClosedIfPlayerView:(YTPlayerView *)playerView {
-    // Chỉ đóng thật sự khi view của player hiện tại không còn nằm trong window nào (tránh nhầm khi xoay ngang/dọc)
     if (playerView && playerView.window) return;
     if (self.activePlayerVC && self.activePlayerVC.isViewLoaded && self.activePlayerVC.view.window) return;
     [self onMiniplayerClosed];
@@ -1474,6 +1690,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     self.isVideoPaused = NO;
     self.playingAdvanceCount = 0;
     self.didShowMissingTrackToast = NO;
+    self.didWarnMissingLinh = NO;
     self.currentVideoID = nil;
     self.lastObservedVideoID = nil;
     self.currentCues = nil;
@@ -1484,7 +1701,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     [self stopDubbing];
     [self.overlayView refreshAppearance];
 }
-
 - (nullable NSString *)extractEnglishBaseUrlFromPlayerVC:(YTPlayerViewController *)playerVC {
     @try {
         id resp = playerVC.playerResponse;
@@ -1706,7 +1922,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     NSString *rawEn = ViSubDecodeEntities([lines componentsJoinedByString:@" "]);
     NSString *enText = ViSubStripArrowsAndMusicTags(rawEn);
 
-    // Bỏ qua và im lặng hoàn toàn khi gặp >> hoặc [Music]
     if (!enText.length || !ViSubHasAlphanumeric(enText)) {
         if (rawEn.length) {
             self.lastLiveEnText = @"";
@@ -1768,8 +1983,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         });
     });
 }
-
-#pragma mark - Time Sync & Adaptive Google TTS Dubbing
+#pragma mark - Time Sync & Adaptive Dubbing (Google TTS / Linh Enhanced)
 
 - (NSTimeInterval)computeHardDeadlineForCueAtIndex:(NSInteger)idx {
     ViSubCue *cue = self.currentCues[idx];
@@ -1784,7 +1998,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     }
 
     if (nextSpeechCue) {
-        // Chừa 0.10s trước khi câu kế tiếp bắt đầu và không mượn quá 0.45s khoảng lặng sau câu hiện tại
         NSTimeInterval gapSafeLimit = MAX(cue.startSec + 0.35, nextSpeechCue.startSec - 0.10);
         return MIN(gapSafeLimit, cue.endSec + 0.45);
     }
@@ -1835,7 +2048,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     ViSubCue *cue = self.currentCues[idx];
     [self.overlayView updateWithVi:(cue.viText.length ? cue.viText : @"Đang dịch...") en:cue.enText];
 
-    // Nếu câu cũ bị đọc trễ lấn sang câu mới của nhân vật chính, ngắt phần trễ và kích hoạt tái đồng bộ tốc độ ngay
     if (self.isSpeaking && self.activeSpokenCueIdx >= 0 && idx > self.activeSpokenCueIdx && self.activeCueHardDeadline > 0.0 && timeSec > self.activeCueHardDeadline + 0.08) {
         self.needsResyncAfterSkip = YES;
         [self stopDubbing];
@@ -1845,7 +2057,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         self.lastSpokenCueIdx = idx;
         NSString *dubText = ViSubSanitizeTextForDubbing(cue.viText, cue.enText);
         if (dubText.length > 0) {
-            // Cập nhật nhận diện tốc độ nói của nhân vật từ cue hiện tại & cue kế cận
             double localPace = cue.speakerPace;
             if (idx + 1 < (NSInteger)self.currentCues.count) {
                 localPace = 0.7 * localPace + 0.3 * self.currentCues[idx + 1].speakerPace;
@@ -1857,7 +2068,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             NSTimeInterval hardDeadline = [self computeHardDeadlineForCueAtIndex:idx];
             [self speakText:dubText hardDeadline:hardDeadline fallbackDuration:MAX(0.5, cue.endSec - cue.startSec)];
         } else {
-            // Im lặng và bỏ qua khi gặp >> hoặc [Music], đồng thời kích hoạt tái đồng bộ cho câu nói kế tiếp
             self.needsResyncAfterSkip = YES;
         }
     }
@@ -1885,6 +2095,10 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         [self.audioPlayer stop];
         self.audioPlayer = nil;
     }
+    if (self.speechSynthesizer && (self.speechSynthesizer.isSpeaking || self.speechSynthesizer.isPaused || self.activeUtterance != nil)) {
+        self.activeUtterance = nil;
+        [self.speechSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    }
 }
 
 - (void)speakText:(NSString *)text hardDeadline:(NSTimeInterval)hardDeadline fallbackDuration:(NSTimeInterval)fallbackDuration {
@@ -1895,12 +2109,17 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     self.activeCueHardDeadline = hardDeadline;
     self.activeCueFallbackDuration = fallbackDuration;
 
-    NSArray<NSString *> *chunks = ViSubSplitTextForTts(text, 180);
+    ViSubVoiceMode mode = ViSubCurrentVoiceMode();
+    NSUInteger chunkLimit = (mode == ViSubVoiceModeLinh) ? 320 : 180;
+    NSArray<NSString *> *chunks = ViSubSplitTextForTts(text, chunkLimit);
     [self.pendingAudioChunks removeAllObjects];
     [self.pendingAudioChunks addObjectsFromArray:chunks];
 
-    // Luôn sử dụng cố định giọng đọc Google TTS tích hợp
-    [self playNextGoogleTtsChunkWithToken:token retryCount:0];
+    if (mode == ViSubVoiceModeLinh) {
+        [self playNextLinhChunkWithToken:token];
+    } else {
+        [self playNextGoogleTtsChunkWithToken:token retryCount:0];
+    }
 }
 
 - (double)computeAdaptiveRateForAudioDuration:(NSTimeInterval)audioDuration chunkLength:(NSUInteger)chunkLength {
@@ -1922,7 +2141,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     double chunkShare = (double)chunkLength / (double)MAX((NSUInteger)1, remainingChars);
     double chunkWindow = MAX(0.28, remainingWallWindow * chunkShare);
 
-    // Tính tốc độ chính xác theo thời lượng thực của file âm thanh Google TTS để không trễ sang câu sau
     double requiredRateToFit = MAX(0.20, audioDuration) / chunkWindow;
     double paceAdjustedBase = baseRate * (0.72 + 0.28 * self.detectedSpeakerPace) * videoRate;
     double targetRate = MAX(paceAdjustedBase, requiredRateToFit);
@@ -1932,7 +2150,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
     double nextRate;
     if (resyncActive) {
-        // Tự động canh chỉnh nhanh lại tốc độ đọc trùng lớp với nhân vật chính sau khi bỏ qua hoặc bị trễ
         nextRate = targetRate;
         self.needsResyncAfterSkip = NO;
     } else if (requiredRateToFit > self.smoothedDubRate) {
@@ -1949,6 +2166,49 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     return finalRate;
 }
 
+- (void)playNextLinhChunkWithToken:(NSUInteger)token {
+    if (token != self.speakToken || self.isVideoPaused || !self.pendingAudioChunks.count) {
+        [self finishCurrentSpeechIfMatchingToken:token];
+        return;
+    }
+
+    if (self.activeCueHardDeadline > 0.0 && self.lastVideoTime > self.activeCueHardDeadline + 0.12) {
+        self.needsResyncAfterSkip = YES;
+        [self finishCurrentSpeechIfMatchingToken:token];
+        return;
+    }
+
+    // Chỉ lấy đúng giọng Linh (Nâng cao), không dùng bản compact 1,8 MB
+    AVSpeechSynthesisVoice *linhEnhanced = ViSubFindLinhEnhancedVoice();
+    if (!linhEnhanced) {
+        if (!self.didWarnMissingLinh) {
+            self.didWarnMissingLinh = YES;
+            [self.overlayView showTemporaryStatus:@"ViSub: Không tìm thấy Linh (Nâng cao) trên iOS" duration:3.0];
+        }
+        [self finishCurrentSpeechIfMatchingToken:token];
+        return;
+    }
+
+    NSString *chunk = self.pendingAudioChunks.firstObject;
+    [self.pendingAudioChunks removeObjectAtIndex:0];
+
+    double estDuration = ViSubEstimateVietnameseDuration(chunk);
+    double adaptiveRate = [self computeAdaptiveRateForAudioDuration:estDuration chunkLength:chunk.length];
+
+    AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:chunk];
+    utterance.voice = linhEnhanced;
+    utterance.rate = ViSubMapAdaptiveRateToAVSpeechRate(adaptiveRate);
+    utterance.volume = 1.0f;
+    utterance.pitchMultiplier = 1.0f;
+    utterance.preUtteranceDelay = 0.0;
+    utterance.postUtteranceDelay = 0.0;
+    objc_setAssociatedObject(utterance, kViSubUtteranceTokenKey, @(token), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    [self ensureAudioSessionActive];
+    self.activeUtterance = utterance;
+    [self.speechSynthesizer speakUtterance:utterance];
+}
+
 - (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token retryCount:(NSInteger)retryCount {
     if (token != self.speakToken || self.isVideoPaused || !self.pendingAudioChunks.count) {
         [self finishCurrentSpeechIfMatchingToken:token];
@@ -1956,7 +2216,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     }
 
     if (self.activeCueHardDeadline > 0.0 && self.lastVideoTime > self.activeCueHardDeadline + 0.12) {
-        // Câu hiện tại đã quá hạn (do mạng phản hồi chậm), bỏ qua và kích hoạt tái đồng bộ cho câu sau
         self.needsResyncAfterSkip = YES;
         [self finishCurrentSpeechIfMatchingToken:token];
         return;
@@ -2041,17 +2300,48 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     [self.pendingAudioChunks removeAllObjects];
 }
 
+#pragma mark - AVAudioPlayerDelegate (Google TTS)
+
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
     (void)player;
     (void)flag;
     dispatch_async(dispatch_get_main_queue(), ^{
         self.audioPlayer = nil;
-        if (!self.isSpeaking) return;
+        if (!self.isSpeaking || ViSubCurrentVoiceMode() != ViSubVoiceModeGoogle) return;
         if (self.pendingAudioChunks.count > 0 && !self.isVideoPaused) {
             [self playNextGoogleTtsChunkWithToken:self.speakToken retryCount:0];
         } else {
             [self finishCurrentSpeechIfMatchingToken:self.speakToken];
         }
+    });
+}
+
+#pragma mark - AVSpeechSynthesizerDelegate (Linh Enhanced iOS)
+
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
+    (void)synthesizer;
+    NSNumber *tokObj = objc_getAssociatedObject(utterance, kViSubUtteranceTokenKey);
+    NSUInteger uttToken = tokObj ? tokObj.unsignedIntegerValue : 0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (uttToken != self.speakToken) return;
+        self.activeUtterance = nil;
+        if (!self.isSpeaking || ViSubCurrentVoiceMode() != ViSubVoiceModeLinh) return;
+        if (self.pendingAudioChunks.count > 0 && !self.isVideoPaused) {
+            [self playNextLinhChunkWithToken:self.speakToken];
+        } else {
+            [self finishCurrentSpeechIfMatchingToken:self.speakToken];
+        }
+    });
+}
+
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didCancelSpeechUtterance:(AVSpeechUtterance *)utterance {
+    (void)synthesizer;
+    NSNumber *tokObj = objc_getAssociatedObject(utterance, kViSubUtteranceTokenKey);
+    NSUInteger uttToken = tokObj ? tokObj.unsignedIntegerValue : 0;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (uttToken != self.speakToken) return;
+        self.activeUtterance = nil;
+        [self finishCurrentSpeechIfMatchingToken:self.speakToken];
     });
 }
 
@@ -2178,7 +2468,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 %end
 
-// Khôi phục phần tên tác giả + tiêu đề Shorts ngay từ khung hình đầu tiên
 static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     if (!header || !header.window || !header.superview || header.bounds.size.height <= 0) return;
 
@@ -2233,7 +2522,6 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 %end
 
-// Chặn thông báo "Rất tiếc vì YouTube đã thoát đột ngột vào lần trước" sau khi crash
 %hook YTHUDMessageView
 
 - (id)initWithMessage:(id)message dismissHandler:(id)handler {
@@ -2318,7 +2606,6 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     dispatch_async(dispatch_get_main_queue(), ^{
         ViSubManager *mgr = [ViSubManager shared];
         if (mgr.activePlayerVC == self) {
-            // Không tự bật lồng tiếng khi bấm Play; chỉ cập nhật trạng thái không còn tạm dừng
             mgr.isVideoPaused = NO;
         }
     });
@@ -2345,7 +2632,6 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 - (void)didPressPlay:(id)arg1 {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
-        // Vô hiệu hóa tính năng tự bật lồng tiếng khi bấm vào nút Play
         [ViSubManager shared].isVideoPaused = NO;
     });
 }
@@ -2477,7 +2763,61 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     }];
     [items addObject:fontItem];
 
-    [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt (Giọng Google)", @"Tự động đọc phụ đề Tiếng Việt bằng giọng Google tích hợp, tự khớp tốc độ nhân vật", kPrefDubEnabled)];
+    [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt", @"Tự động đọc phụ đề Tiếng Việt bằng giọng Google TTS hoặc Linh (Nâng cao) của iOS", kPrefDubEnabled)];
+
+    YTSettingsSectionItem *voiceItem = [ItemClass itemWithTitle:@"Giọng đọc lồng tiếng"
+                                               titleDescription:@"Chuyển nhanh giữa Google TTS và Linh (Nâng cao). Cũng có thể nhấn giữ nút 🔊 trên video (popup 5 giây)."
+                                        accessibilityIdentifier:@"ViSubSettingsItem"
+                                                detailTextBlock:^NSString *{
+        return (ViSubCurrentVoiceMode() == ViSubVoiceModeLinh) ? @"Linh (Nâng cao)" : @"Google TTS";
+    }
+                                                    selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger idx) {
+        (void)cell;
+        (void)idx;
+        BOOL linhReady = ViSubIsLinhEnhancedAvailable();
+        NSString *linhTitle = linhReady ? @"Linh (Nâng cao - iOS 16)" : @"Linh (Nâng cao - Chưa tải)";
+        NSString *linhDesc = linhReady
+            ? @"Chỉ sử dụng bản Linh (Nâng cao) 133,5 MB, không dùng bản thường 1,8 MB."
+            : @"Chưa tìm thấy bản Linh (Nâng cao). Vào Cài đặt → Trợ năng → Nội dung được đọc → Giọng nói → Tiếng Việt → Linh để tải.";
+
+        YTSettingsSectionItem *googleRow = [ItemClass checkmarkItemWithTitle:@"Google TTS (Tích hợp sẵn)"
+                                                            titleDescription:@"Giọng đọc trực tuyến mặc định của Google."
+                                                                 selectBlock:^BOOL(YTSettingsCell *c, NSUInteger rIdx) {
+            (void)c;
+            (void)rIdx;
+            [[ViSubManager shared] selectVoiceMode:ViSubVoiceModeGoogle];
+            [settingsVC reloadData];
+            return YES;
+        }];
+
+        YTSettingsSectionItem *linhRow = [ItemClass checkmarkItemWithTitle:linhTitle
+                                                          titleDescription:linhDesc
+                                                               selectBlock:^BOOL(YTSettingsCell *c, NSUInteger rIdx) {
+            (void)c;
+            (void)rIdx;
+            if (!ViSubIsLinhEnhancedAvailable()) {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chưa có giọng Linh (Nâng cao)"
+                                                                               message:@"ViSub chỉ lấy bản Linh (Nâng cao), không dùng bản thường 1,8 MB. Vui lòng tải bản Nâng cao trong Cài đặt iOS rồi chọn lại."
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"Đã hiểu" style:UIAlertActionStyleDefault handler:nil]];
+                [settingsVC presentViewController:alert animated:YES completion:nil];
+                return NO;
+            }
+            [[ViSubManager shared] selectVoiceMode:ViSubVoiceModeLinh];
+            [settingsVC reloadData];
+            return YES;
+        }];
+
+        NSUInteger selected = (ViSubCurrentVoiceMode() == ViSubVoiceModeLinh && linhReady) ? 1 : 0;
+        UIViewController *picker = [[PickerClass alloc] initWithNavTitle:@"Chọn giọng đọc"
+                                                      pickerSectionTitle:nil
+                                                                    rows:@[googleRow, linhRow]
+                                                       selectedItemIndex:selected
+                                                         parentResponder:[self parentResponder]];
+        [settingsVC pushViewController:picker];
+        return YES;
+    }];
+    [items addObject:voiceItem];
 
     YTSettingsSectionItem *origVolItem = [ItemClass itemWithTitle:@"Âm lượng tiếng gốc khi lồng tiếng"
                                                  titleDescription:@"Kéo thanh trượt từ 0% đến 100% (hoặc nhấn giữ nút 🔊 trên video để chỉnh nhanh)"
