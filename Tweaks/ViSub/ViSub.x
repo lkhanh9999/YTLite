@@ -2218,9 +2218,9 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
-#pragma mark - Nút bấm màu nâu thay thế toàn bộ ô màu nâu
+#pragma mark - Nút bấm màu nâu (UIView + UITapGestureRecognizer ưu tiên)
 
-@interface ViSubDescButtonCard : UIControl
+@interface ViSubDescButtonCard : UIView <UIGestureRecognizerDelegate>
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *subtitleLabel;
 @property (nonatomic, strong) UIImageView *chevronView;
@@ -2235,6 +2235,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
     self = [super initWithFrame:frame];
     if (self) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.userInteractionEnabled = YES;
         self.backgroundColor = ViSubDescCardBackgroundColor();
         self.layer.cornerRadius = 14.0;
         self.layer.borderWidth = 1.0;
@@ -2310,7 +2311,13 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
             [_chevronView.heightAnchor constraintEqualToConstant:28.0],
         ]];
 
-        [self addTarget:self action:@selector(handleTouchUpInside) forControlEvents:UIControlEventTouchUpInside];
+        // Dùng UITapGestureRecognizer để thắng các tap gesture của YouTube nhưng vẫn cho phép cuộn dọc bình thường
+        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTapGesture:)];
+        tap.cancelsTouchesInView = YES;
+        tap.delaysTouchesBegan = NO;
+        tap.delaysTouchesEnded = NO;
+        tap.delegate = self;
+        [self addGestureRecognizer:tap];
     }
     return self;
 }
@@ -2320,12 +2327,48 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
     self.layer.borderColor = ViSubDescCardBorderColor().CGColor;
 }
 
-- (void)setHighlighted:(BOOL)highlighted {
-    [super setHighlighted:highlighted];
+- (void)setCardHighlighted:(BOOL)highlighted {
     [UIView animateWithDuration:0.12 animations:^{
         self.backgroundColor = highlighted ? ViSubDescCardHighlightColor() : ViSubDescCardBackgroundColor();
         self.transform = highlighted ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity;
     }];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    [self setCardHighlighted:YES];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    [self setCardHighlighted:NO];
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    [self setCardHighlighted:NO];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    (void)gestureRecognizer;
+    (void)otherGestureRecognizer;
+    return NO;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
+    (void)gestureRecognizer;
+    // Cho phép cuộn dọc bình thường, chỉ chặn các tap gesture bên dưới của YouTube
+    if ([otherGestureRecognizer isKindOfClass:[UIPanGestureRecognizer class]]) {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)handleTapGesture:(UITapGestureRecognizer *)gesture {
+    [self setCardHighlighted:NO];
+    if (gesture.state == UIGestureRecognizerStateEnded && self.onTap) {
+        self.onTap();
+    }
 }
 
 - (void)applyCornerRadius:(CGFloat)radius {
@@ -2342,10 +2385,6 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         self.subtitleLabel.text = @"Nhấn để xổ toàn bộ thông tin miêu tả";
         self.chevronView.image = [UIImage systemImageNamed:@"chevron.down.circle.fill"];
     }
-}
-
-- (void)handleTouchUpInside {
-    if (self.onTap) self.onTap();
 }
 
 @end
@@ -3160,7 +3199,50 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 #pragma mark - Hook YTEngagementPanelView (Nút bấm màu nâu đè trọn ô màu nâu)
 
+static const void *kViSubDescDropdownTopConstraintKey = &kViSubDescDropdownTopConstraintKey;
+static const void *kViSubDescLastToggleTimeKey = &kViSubDescLastToggleTimeKey;
+
+static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
+    UIView *hdr = panel.headerView;
+    if (hdr && [hdr isDescendantOfView:panel] && hdr.superview) {
+        CGRect hdrInPanel = [hdr.superview convertRect:hdr.frame toView:panel];
+        CGFloat y = CGRectGetMaxY(hdrInPanel);
+        if (y >= 30.0 && y <= panel.bounds.size.height - 120.0) {
+            return y;
+        }
+    }
+    return 56.0;
+}
+
 %hook YTEngagementPanelView
+
+// Ưu tiên nhận cảm ứng trực tiếp cho nút màu nâu & khung mô tả đầy đủ (không để YouTube nuốt cảm ứng)
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!self.hidden && self.alpha > 0.01 && [self visub_desc_isDescriptionPanel]) {
+        // 1) Khi khung mô tả đầy đủ đang mở -> ưu tiên dropdown
+        UIView *dropView = [self viewWithTag:kViSubDescDropdownTag];
+        if ([dropView isKindOfClass:[ViSubDescDropdownView class]] && !dropView.hidden && dropView.alpha > 0.05) {
+            CGPoint ptDrop = [self convertPoint:point toView:dropView];
+            if (CGRectContainsPoint(dropView.bounds, ptDrop)) {
+                UIView *hitDrop = [dropView hitTest:ptDrop withEvent:event];
+                return hitDrop ?: dropView;
+            }
+        }
+
+        // 2) Khi chạm vào vùng nút màu nâu (và bên dưới thanh tiêu đề "Nội dung mô tả") -> trả thẳng về nút
+        UIView *btnView = [self viewWithTag:kViSubDescButtonTag];
+        if ([btnView isKindOfClass:[ViSubDescButtonCard class]] && btnView.window && !btnView.hidden && btnView.alpha > 0.05) {
+            CGFloat minTouchY = ViSubDescHeaderBottomY(self);
+            if (point.y >= minTouchY && point.y <= self.bounds.size.height) {
+                CGPoint ptBtn = [self convertPoint:point toView:btnView];
+                if (CGRectContainsPoint(btnView.bounds, ptBtn)) {
+                    return btnView;
+                }
+            }
+        }
+    }
+    return %orig;
+}
 
 - (void)didMoveToWindow {
     %orig;
@@ -3188,14 +3270,14 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
     [self visub_desc_scheduleScan];
 
-    // Cập nhật chiều cao khung dropdown nếu xoay màn hình hoặc kéo panel
+    // Cập nhật vị trí & chiều cao khung dropdown nếu xoay màn hình hoặc kéo panel
     ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
     BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
-    if (dropdown && isOpen && dropdown.heightConstraint) {
-        UIView *hdr = self.headerView;
-        CGFloat topY = (hdr && [hdr isDescendantOfView:self]) ? CGRectGetMaxY(hdr.frame) : 56.0;
-        CGFloat targetH = MAX(180.0, self.bounds.size.height - topY);
-        dropdown.heightConstraint.constant = targetH;
+    if ([dropdown isKindOfClass:[ViSubDescDropdownView class]] && isOpen && dropdown.heightConstraint) {
+        CGFloat topY = ViSubDescHeaderBottomY(self);
+        NSLayoutConstraint *topConstraint = objc_getAssociatedObject(self, kViSubDescDropdownTopConstraintKey);
+        if (topConstraint) topConstraint.constant = topY;
+        dropdown.heightConstraint.constant = MAX(180.0, self.bounds.size.height - topY);
     }
 }
 
@@ -3270,12 +3352,17 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     if (!hostView) return;
 
     ViSubDescCleanupStaleButtons(self, hostView);
-    hostView.userInteractionEnabled = YES;
+
+    // Đảm bảo cả hostView và toàn bộ view cha tới panel đều cho phép nhận cảm ứng
+    UIView *cur = hostView;
+    while (cur && cur != self) {
+        cur.userInteractionEnabled = YES;
+        cur = cur.superview;
+    }
 
     BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
     ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[hostView viewWithTag:kViSubDescButtonTag];
 
-    // Nếu chế độ gắn thay đổi (gộp 2 cell vs gắn 1 cell) thì tạo lại cho sạch constraint
     if (btn && btn.translatesAutoresizingMaskIntoConstraints != isUnion) {
         [btn removeFromSuperview];
         btn = nil;
@@ -3322,6 +3409,12 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 %new
 - (void)visub_desc_toggleDropdown {
+    // Chống double-tap ngoài ý muốn trong 0.25s
+    NSTimeInterval now = CACurrentMediaTime();
+    NSNumber *lastNum = objc_getAssociatedObject(self, kViSubDescLastToggleTimeKey);
+    if (lastNum && (now - lastNum.doubleValue) < 0.25) return;
+    objc_setAssociatedObject(self, kViSubDescLastToggleTimeKey, @(now), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
     BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
     if (isOpen) {
         [self visub_desc_hideDropdownAnimated:YES];
@@ -3333,40 +3426,45 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 %new
 - (void)visub_desc_showDropdown {
     NSDictionary<NSString *, NSString *> *info = ViSubDescFetchClipInfo(self);
-    UIView *hdr = self.headerView;
-    BOOL hasValidHeader = (hdr && [hdr isDescendantOfView:self]);
-    CGFloat topY = hasValidHeader ? CGRectGetMaxY(hdr.frame) : 56.0;
+    CGFloat topY = ViSubDescHeaderBottomY(self);
     CGFloat targetH = MAX(180.0, self.bounds.size.height - topY);
 
     ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
     if (!dropdown) {
         dropdown = [[ViSubDescDropdownView alloc] initWithFrame:CGRectZero];
         dropdown.tag = kViSubDescDropdownTag;
+        dropdown.layer.zPosition = 2000.0;
         __weak typeof(self) weakSelf = self;
         dropdown.onCollapse = ^{
             [weakSelf visub_desc_hideDropdownAnimated:YES];
         };
         [self addSubview:dropdown];
 
-        NSLayoutAnchor *topAnchor = hasValidHeader ? hdr.bottomAnchor : self.topAnchor;
-        CGFloat topConstant = hasValidHeader ? 0.0 : 56.0;
-
+        NSLayoutConstraint *topConstraint = [dropdown.topAnchor constraintEqualToAnchor:self.topAnchor constant:topY];
         dropdown.heightConstraint = [dropdown.heightAnchor constraintEqualToConstant:0.0];
+        objc_setAssociatedObject(self, kViSubDescDropdownTopConstraintKey, topConstraint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
         [NSLayoutConstraint activateConstraints:@[
-            [dropdown.topAnchor constraintEqualToAnchor:topAnchor constant:topConstant],
+            topConstraint,
             [dropdown.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
             [dropdown.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
             dropdown.heightConstraint,
         ]];
         [self layoutIfNeeded];
+    } else {
+        NSLayoutConstraint *topConstraint = objc_getAssociatedObject(self, kViSubDescDropdownTopConstraintKey);
+        if (topConstraint) topConstraint.constant = topY;
     }
 
+    dropdown.hidden = NO;
     [dropdown populateWithClipInfo:info];
     [self bringSubviewToFront:dropdown];
     objc_setAssociatedObject(self, kViSubDescDropdownOpenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[self viewWithTag:kViSubDescButtonTag];
-    [btn updateStateWithExpanded:YES];
+    UIView *btnView = [self viewWithTag:kViSubDescButtonTag];
+    if ([btnView isKindOfClass:[ViSubDescButtonCard class]]) {
+        [(ViSubDescButtonCard *)btnView updateStateWithExpanded:YES];
+    }
 
     dropdown.alpha = 0.6;
     [UIView animateWithDuration:0.28
@@ -3385,14 +3483,17 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 - (void)visub_desc_hideDropdownAnimated:(BOOL)animated {
     objc_setAssociatedObject(self, kViSubDescDropdownOpenKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[self viewWithTag:kViSubDescButtonTag];
-    [btn updateStateWithExpanded:NO];
+    UIView *btnView = [self viewWithTag:kViSubDescButtonTag];
+    if ([btnView isKindOfClass:[ViSubDescButtonCard class]]) {
+        [(ViSubDescButtonCard *)btnView updateStateWithExpanded:NO];
+    }
 
     ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
     if (!dropdown) return;
 
     if (!animated) {
         [dropdown removeFromSuperview];
+        objc_setAssociatedObject(self, kViSubDescDropdownTopConstraintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
 
@@ -3408,6 +3509,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
         BOOL stillOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
         if (!stillOpen) {
             [dropdown removeFromSuperview];
+            objc_setAssociatedObject(self, kViSubDescDropdownTopConstraintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }];
 }
