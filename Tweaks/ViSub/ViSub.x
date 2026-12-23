@@ -2330,7 +2330,6 @@ static void ViSubDescCollectDirectColorsInSubtree(UIView *root,
     if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
 
     UIColor *col = ViSubDescResolvedViewColor(root);
-    ViSubConsiderCandidateColor:
     ViSubDescConsiderCandidateColor(col, isDark, bestColor, bestSat);
 
     for (UIView *sub in [root.subviews copy]) {
