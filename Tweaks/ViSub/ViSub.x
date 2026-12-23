@@ -2087,46 +2087,46 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 }
 
 @end
-#pragma mark - Description Box Button & Full Dropdown (Thay thế ô khoanh đỏ)
+#pragma mark - Description Box Button & Full Dropdown (Màu nâu ấm, đè trọn ô màu nâu)
 
 static UIColor *ViSubDescCardBackgroundColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.10 green:0.17 blue:0.20 alpha:1.0];
+            return [UIColor colorWithRed:0.18 green:0.12 blue:0.09 alpha:1.0];
         }
-        return [UIColor colorWithWhite:0.93 alpha:1.0];
+        return [UIColor colorWithRed:0.94 green:0.90 blue:0.86 alpha:1.0];
     }];
 }
 
 static UIColor *ViSubDescCardHighlightColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.14 green:0.23 blue:0.27 alpha:1.0];
+            return [UIColor colorWithRed:0.25 green:0.17 blue:0.12 alpha:1.0];
         }
-        return [UIColor colorWithWhite:0.86 alpha:1.0];
+        return [UIColor colorWithRed:0.88 green:0.82 blue:0.76 alpha:1.0];
     }];
 }
 
 static UIColor *ViSubDescCardBorderColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithWhite:1.0 alpha:0.14];
+            return [UIColor colorWithRed:1.0 green:0.88 blue:0.78 alpha:0.14];
         }
-        return [UIColor colorWithWhite:0.0 alpha:0.10];
+        return [UIColor colorWithRed:0.35 green:0.22 blue:0.12 alpha:0.12];
     }];
 }
 
 static UIColor *ViSubDescDropdownBackgroundColor(void) {
     return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
         if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.07 green:0.08 blue:0.09 alpha:1.0];
+            return [UIColor colorWithRed:0.09 green:0.07 blue:0.06 alpha:1.0];
         }
         return [UIColor systemBackgroundColor];
     }];
 }
 
 static UIColor *ViSubDescAccentColor(void) {
-    return [UIColor colorWithRed:0.24 green:0.65 blue:1.0 alpha:1.0];
+    return [UIColor colorWithRed:0.88 green:0.69 blue:0.51 alpha:1.0];
 }
 
 static id ViSubDescSafeValue(id obj, NSString *selectorName) {
@@ -2218,7 +2218,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
     return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
-#pragma mark - Nút bấm thay thế ô khoanh đỏ
+#pragma mark - Nút bấm màu nâu thay thế toàn bộ ô màu nâu
 
 @interface ViSubDescButtonCard : UIControl
 @property (nonatomic, strong) UILabel *titleLabel;
@@ -2236,7 +2236,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
     if (self) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
         self.backgroundColor = ViSubDescCardBackgroundColor();
-        self.layer.cornerRadius = 12.0;
+        self.layer.cornerRadius = 14.0;
         self.layer.borderWidth = 1.0;
         self.layer.borderColor = ViSubDescCardBorderColor().CGColor;
         self.clipsToBounds = YES;
@@ -2246,8 +2246,8 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
 
         UIView *iconBox = [[UIView alloc] init];
         iconBox.translatesAutoresizingMaskIntoConstraints = NO;
-        iconBox.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.18];
-        iconBox.layer.cornerRadius = 10.0;
+        iconBox.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.20];
+        iconBox.layer.cornerRadius = 12.0;
         iconBox.userInteractionEnabled = NO;
 
         UIImageView *iconView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"doc.text.fill"]];
@@ -2260,7 +2260,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         _titleLabel = [[UILabel alloc] init];
         _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _titleLabel.text = @"Xem đầy đủ mô tả clip";
-        _titleLabel.font = [UIFont boldSystemFontOfSize:15.5];
+        _titleLabel.font = [UIFont boldSystemFontOfSize:16.5];
         _titleLabel.textColor = [UIColor labelColor];
         _titleLabel.numberOfLines = 1;
         _titleLabel.userInteractionEnabled = NO;
@@ -2268,7 +2268,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         _subtitleLabel = [[UILabel alloc] init];
         _subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _subtitleLabel.text = @"Nhấn để xổ toàn bộ thông tin miêu tả";
-        _subtitleLabel.font = [UIFont systemFontOfSize:12.5];
+        _subtitleLabel.font = [UIFont systemFontOfSize:13.0];
         _subtitleLabel.textColor = [UIColor secondaryLabelColor];
         _subtitleLabel.numberOfLines = 2;
         _subtitleLabel.userInteractionEnabled = NO;
@@ -2276,7 +2276,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         UIStackView *textStack = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _subtitleLabel]];
         textStack.translatesAutoresizingMaskIntoConstraints = NO;
         textStack.axis = UILayoutConstraintAxisVertical;
-        textStack.spacing = 3.0;
+        textStack.spacing = 4.0;
         textStack.userInteractionEnabled = NO;
 
         _chevronView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.down.circle.fill"]];
@@ -2290,24 +2290,24 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         [self addSubview:_chevronView];
 
         [NSLayoutConstraint activateConstraints:@[
-            [iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
+            [iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0],
             [iconBox.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [iconBox.widthAnchor constraintEqualToConstant:40.0],
-            [iconBox.heightAnchor constraintEqualToConstant:40.0],
+            [iconBox.widthAnchor constraintEqualToConstant:46.0],
+            [iconBox.heightAnchor constraintEqualToConstant:46.0],
 
             [iconView.centerXAnchor constraintEqualToAnchor:iconBox.centerXAnchor],
             [iconView.centerYAnchor constraintEqualToAnchor:iconBox.centerYAnchor],
-            [iconView.widthAnchor constraintEqualToConstant:21.0],
-            [iconView.heightAnchor constraintEqualToConstant:21.0],
+            [iconView.widthAnchor constraintEqualToConstant:24.0],
+            [iconView.heightAnchor constraintEqualToConstant:24.0],
 
-            [textStack.leadingAnchor constraintEqualToAnchor:iconBox.trailingAnchor constant:12.0],
+            [textStack.leadingAnchor constraintEqualToAnchor:iconBox.trailingAnchor constant:14.0],
             [textStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [textStack.trailingAnchor constraintLessThanOrEqualToAnchor:_chevronView.leadingAnchor constant:-10.0],
+            [textStack.trailingAnchor constraintLessThanOrEqualToAnchor:_chevronView.leadingAnchor constant:-12.0],
 
-            [_chevronView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14.0],
+            [_chevronView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-16.0],
             [_chevronView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [_chevronView.widthAnchor constraintEqualToConstant:26.0],
-            [_chevronView.heightAnchor constraintEqualToConstant:26.0],
+            [_chevronView.widthAnchor constraintEqualToConstant:28.0],
+            [_chevronView.heightAnchor constraintEqualToConstant:28.0],
         ]];
 
         [self addTarget:self action:@selector(handleTouchUpInside) forControlEvents:UIControlEventTouchUpInside];
@@ -2329,7 +2329,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
 }
 
 - (void)applyCornerRadius:(CGFloat)radius {
-    self.layer.cornerRadius = (radius >= 6.0) ? radius : 12.0;
+    self.layer.cornerRadius = (radius >= 6.0) ? radius : 14.0;
 }
 
 - (void)updateStateWithExpanded:(BOOL)expanded {
@@ -2376,8 +2376,8 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         topBar.translatesAutoresizingMaskIntoConstraints = NO;
         topBar.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
             return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
-                ? [UIColor colorWithRed:0.11 green:0.13 blue:0.15 alpha:1.0]
-                : [UIColor secondarySystemBackgroundColor];
+                ? [UIColor colorWithRed:0.16 green:0.11 blue:0.08 alpha:1.0]
+                : [UIColor colorWithRed:0.93 green:0.89 blue:0.85 alpha:1.0];
         }];
 
         UILabel *headerTitle = [[UILabel alloc] init];
@@ -2392,7 +2392,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         [_btnCopy setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
         _btnCopy.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
         _btnCopy.tintColor = ViSubDescAccentColor();
-        _btnCopy.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.14];
+        _btnCopy.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.16];
         _btnCopy.layer.cornerRadius = 8.0;
         _btnCopy.contentEdgeInsets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
         [_btnCopy addTarget:self action:@selector(handleCopy) forControlEvents:UIControlEventTouchUpInside];
@@ -2420,7 +2420,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         _textView.alwaysBounceVertical = YES;
         _textView.dataDetectorTypes = UIDataDetectorTypeLink;
         _textView.linkTextAttributes = @{
-            NSForegroundColorAttributeName: ViSubDescAccentColor(),
+            NSForegroundColorAttributeName: [UIColor colorWithRed:0.24 green:0.65 blue:1.0 alpha:1.0],
             NSUnderlineStyleAttributeName: @(NSUnderlineStyleNone),
         };
         _textView.textContainerInset = UIEdgeInsetsMake(14.0, 16.0, 42.0, 16.0);
@@ -2534,7 +2534,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
 
 @end
 
-#pragma mark - Quét & Tìm đúng ô vuông khoanh đỏ trong panel Nội dung mô tả
+#pragma mark - Quét & Tìm trọn ô màu nâu (Sản phẩm + Mô tả)
 
 static NSString *ViSubDescExtractNodeText(UIView *view) {
     if (!view || view.hidden || view.alpha < 0.01) return @"";
@@ -2570,53 +2570,52 @@ static NSString *ViSubDescExtractNodeText(UIView *view) {
     return buf;
 }
 
-static NSString *ViSubDescCollectSubtreeText(UIView *root, NSInteger depth) {
-    if (!root || root.hidden || root.alpha < 0.01 || depth > 14) return @"";
-    if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return @"";
+static BOOL ViSubDescSubtreeHasForbidden(UIView *root, NSInteger depth) {
+    if (!root || root.hidden || root.alpha < 0.01 || depth > 14) return NO;
+    if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return NO;
 
-    NSMutableString *out = [NSMutableString string];
-    NSString *selfText = ViSubDescExtractNodeText(root);
-    if (selfText.length) {
-        [out appendFormat:@"%@ ", selfText];
-    }
-    for (UIView *sub in [root.subviews copy]) {
-        NSString *subText = ViSubDescCollectSubtreeText(sub, depth + 1);
-        if (subText.length) {
-            [out appendString:subText];
+    NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
+    if (norm.length) {
+        NSArray<NSString *> *markers = @[
+            @"lượt thích",
+            @"lượt xem",
+            @"đặt câu hỏi",
+            @"tóm tắt video này",
+            @"đề xuất nội dung có liên quan",
+            @"ask about this video",
+            @"summarize this video",
+        ];
+        for (NSString *m in markers) {
+            if ([norm containsString:m]) return YES;
+        }
+        // Tránh nuốt thanh nút "Tóm tắt" bên dưới ô nâu
+        if ([norm isEqualToString:@"tóm tắt"] ||
+            [norm isEqualToString:@"summarize"] ||
+            (norm.length <= 14 && [norm hasPrefix:@"tóm tắt "])) {
+            return YES;
         }
     }
-    return out;
-}
 
-static BOOL ViSubDescContainsForbiddenMarkers(UIView *view) {
-    NSString *norm = ViSubDescNormalizeText(ViSubDescCollectSubtreeText(view, 0));
-    if (!norm.length) return NO;
-    NSArray<NSString *> *markers = @[
-        @"lượt thích",
-        @"lượt xem",
-        @"đặt câu hỏi",
-        @"tóm tắt video này",
-        @"đề xuất nội dung có liên quan",
-        @"ask about this video",
-        @"summarize this video",
-    ];
-    for (NSString *m in markers) {
-        if ([norm containsString:m]) return YES;
+    for (UIView *sub in [root.subviews copy]) {
+        if (ViSubDescSubtreeHasForbidden(sub, depth + 1)) return YES;
     }
     return NO;
 }
 
-static BOOL ViSubDescMatchesTargetText(NSString *normText,
-                                       NSString *descPrefix1,
-                                       NSString *descPrefix2) {
+static BOOL ViSubDescIsShoppingText(NSString *normText) {
+    if (!normText.length) return NO;
+    return ([normText containsString:@"sản phẩm do"] ||
+            [normText containsString:@"kiếm phí hoa hồng"] ||
+            [normText containsString:@"creator earns commission"] ||
+            [normText containsString:@"products by"]);
+}
+
+static BOOL ViSubDescIsDescText(NSString *normText,
+                                NSString *descPrefix1,
+                                NSString *descPrefix2) {
     if (!normText.length) return NO;
     if (descPrefix1.length >= 12 && [normText containsString:descPrefix1]) return YES;
     if (descPrefix2.length >= 12 && [normText containsString:descPrefix2]) return YES;
-    if ([normText containsString:@"sản phẩm do"] ||
-        [normText containsString:@"kiếm phí hoa hồng"] ||
-        [normText containsString:@"creator earns commission"]) {
-        return YES;
-    }
     if (normText.length >= 20 &&
         ([normText containsString:@"...thêm"] ||
          [normText containsString:@"…thêm"] ||
@@ -2627,21 +2626,26 @@ static BOOL ViSubDescMatchesTargetText(NSString *normText,
     return NO;
 }
 
-static void ViSubDescCollectMatchingViews(UIView *root,
-                                          UIView *headerView,
-                                          NSString *descPrefix1,
-                                          NSString *descPrefix2,
-                                          NSMutableArray<UIView *> *results,
-                                          NSInteger depth) {
-    if (!root || root == headerView || root.hidden || root.alpha < 0.01 || depth > 16) return;
+static void ViSubDescCollectLeafGroups(UIView *root,
+                                       UIView *headerView,
+                                       NSString *descPrefix1,
+                                       NSString *descPrefix2,
+                                       NSMutableArray<UIView *> *shoppingLeaves,
+                                       NSMutableArray<UIView *> *descLeaves,
+                                       NSInteger depth) {
+    if (!root || root == headerView || root.hidden || root.alpha < 0.01 || depth > 18) return;
     if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
 
     NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
-    if (ViSubDescMatchesTargetText(norm, descPrefix1, descPrefix2)) {
-        [results addObject:root];
+    if (ViSubDescIsShoppingText(norm)) {
+        [shoppingLeaves addObject:root];
     }
+    if (ViSubDescIsDescText(norm, descPrefix1, descPrefix2)) {
+        [descLeaves addObject:root];
+    }
+
     for (UIView *sub in [root.subviews copy]) {
-        ViSubDescCollectMatchingViews(sub, headerView, descPrefix1, descPrefix2, results, depth + 1);
+        ViSubDescCollectLeafGroups(sub, headerView, descPrefix1, descPrefix2, shoppingLeaves, descLeaves, depth + 1);
     }
 }
 
@@ -2654,14 +2658,13 @@ static BOOL ViSubDescHasVisibleBackground(UIView *v) {
     return NO;
 }
 
-static UIView *ViSubDescFindBestCardContainer(UIView *leaf, YTEngagementPanelView *panel) {
+// Leo lên thẻ cha cao nhất hợp lệ (KHÔNG dừng ở thẻ con bo góc nửa dưới nữa)
+static UIView *ViSubDescFindHighestCard(UIView *leaf, YTEngagementPanelView *panel) {
     CGFloat panelW = panel.bounds.size.width;
     CGFloat panelH = panel.bounds.size.height;
     if (panelW < 100.0 || panelH < 100.0) return nil;
 
-    UIView *bestRounded = nil;
-    UIView *bestSized = nil;
-
+    UIView *highestValid = nil;
     UIView *cur = leaf;
     while (cur && cur != panel) {
         if ([cur isKindOfClass:[UIScrollView class]]) break;
@@ -2669,26 +2672,78 @@ static UIView *ViSubDescFindBestCardContainer(UIView *leaf, YTEngagementPanelVie
 
         CGFloat w = cur.bounds.size.width;
         CGFloat h = cur.bounds.size.height;
-        if (h > panelH * 0.80) break;
+        if (h > panelH * 0.85) break;
+        if (ViSubDescSubtreeHasForbidden(cur, 0)) break;
 
-        if (ViSubDescContainsForbiddenMarkers(cur)) {
-            break;
-        }
-
-        if (w >= panelW * 0.65 && h >= 48.0) {
-            bestSized = cur;
-            if (cur.layer.cornerRadius >= 4.0 || ViSubDescHasVisibleBackground(cur)) {
-                bestRounded = cur;
-            }
+        if (w >= panelW * 0.65 && h >= 44.0) {
+            highestValid = cur;
         }
         cur = cur.superview;
     }
-
-    return bestRounded ?: bestSized;
+    return highestValid;
 }
 
-static UIView *ViSubDescLocateTargetCard(YTEngagementPanelView *panel,
-                                         NSDictionary<NSString *, NSString *> *clipInfo) {
+// Nếu thẻ cha rộng 100% sát mép màn hình, thu gọn vào đúng lớp thẻ bo góc màu nâu bên trong (giữ nguyên full chiều cao)
+static UIView *ViSubDescTightenToRoundedCard(UIView *container, CGFloat panelW) {
+    if (!container || container.bounds.size.width < panelW * 0.96) return container;
+
+    CGFloat targetH = container.bounds.size.height;
+    UIView *cur = container;
+    for (int step = 0; step < 3; step++) {
+        UIView *better = nil;
+        for (UIView *sub in cur.subviews) {
+            if (sub.hidden || sub.alpha < 0.01) continue;
+            if (sub.tag == kViSubDescButtonTag || sub.tag == kViSubDescDropdownTag) continue;
+            CGFloat sw = sub.bounds.size.width;
+            CGFloat sh = sub.bounds.size.height;
+            if (sw >= panelW * 0.80 && sw < panelW * 0.985 && sh >= targetH - 28.0) {
+                if (sub.layer.cornerRadius >= 4.0 || ViSubDescHasVisibleBackground(sub)) {
+                    return sub;
+                }
+                better = sub;
+            }
+        }
+        if (!better) break;
+        cur = better;
+    }
+    return cur;
+}
+
+static UIScrollView *ViSubDescEnclosingScrollView(UIView *view) {
+    UIView *cur = view.superview;
+    while (cur) {
+        if ([cur isKindOfClass:[UIScrollView class]]) return (UIScrollView *)cur;
+        cur = cur.superview;
+    }
+    return nil;
+}
+
+static UIView *ViSubDescFindCommonValidAncestor(UIView *a, UIView *b, YTEngagementPanelView *panel) {
+    if (!a || !b) return nil;
+    NSMutableSet<UIView *> *ancestorsA = [NSMutableSet set];
+    UIView *cur = a;
+    while (cur && cur != panel) {
+        if ([cur isKindOfClass:[UIScrollView class]]) break;
+        [ancestorsA addObject:cur];
+        cur = cur.superview;
+    }
+    cur = b;
+    while (cur && cur != panel) {
+        if ([cur isKindOfClass:[UIScrollView class]]) break;
+        if ([ancestorsA containsObject:cur]) {
+            if (cur.bounds.size.height <= panel.bounds.size.height * 0.85 &&
+                !ViSubDescSubtreeHasForbidden(cur, 0)) {
+                return cur;
+            }
+            return nil;
+        }
+        cur = cur.superview;
+    }
+    return nil;
+}
+
+static NSDictionary *ViSubDescLocateTargetPlacement(YTEngagementPanelView *panel,
+                                                    NSDictionary<NSString *, NSString *> *clipInfo) {
     NSString *normDesc = ViSubDescNormalizeText(clipInfo[@"description"] ?: @"");
     NSString *prefix1 = (normDesc.length >= 28) ? [normDesc substringToIndex:28] : normDesc;
 
@@ -2703,35 +2758,82 @@ static UIView *ViSubDescLocateTargetCard(YTEngagementPanelView *panel,
         }
     }
 
-    NSMutableArray<UIView *> *leaves = [NSMutableArray array];
-    ViSubDescCollectMatchingViews(panel, panel.headerView, prefix1, prefix2, leaves, 0);
+    NSMutableArray<UIView *> *shoppingLeaves = [NSMutableArray array];
+    NSMutableArray<UIView *> *descLeaves = [NSMutableArray array];
+    ViSubDescCollectLeafGroups(panel, panel.headerView, prefix1, prefix2, shoppingLeaves, descLeaves, 0);
 
-    UIView *chosen = nil;
-    CGFloat bestArea = 0.0;
-
-    for (UIView *leaf in leaves) {
-        UIView *card = ViSubDescFindBestCardContainer(leaf, panel);
-        if (!card) continue;
-        CGFloat area = card.bounds.size.width * card.bounds.size.height;
-        if (!chosen || area > bestArea) {
-            chosen = card;
-            bestArea = area;
+    UIView *bestShopCard = nil;
+    CGFloat bestShopArea = 0.0;
+    for (UIView *leaf in shoppingLeaves) {
+        UIView *c = ViSubDescFindHighestCard(leaf, panel);
+        if (!c) continue;
+        CGFloat area = c.bounds.size.width * c.bounds.size.height;
+        if (!bestShopCard || area > bestShopArea) {
+            bestShopCard = c;
+            bestShopArea = area;
         }
     }
-    return chosen;
+
+    UIView *bestDescCard = nil;
+    CGFloat bestDescArea = 0.0;
+    for (UIView *leaf in descLeaves) {
+        UIView *c = ViSubDescFindHighestCard(leaf, panel);
+        if (!c) continue;
+        CGFloat area = c.bounds.size.width * c.bounds.size.height;
+        if (!bestDescCard || area > bestDescArea) {
+            bestDescCard = c;
+            bestDescArea = area;
+        }
+    }
+
+    CGFloat panelW = panel.bounds.size.width;
+    CGFloat panelH = panel.bounds.size.height;
+
+    if (bestShopCard && bestDescCard) {
+        UIView *tightShop = ViSubDescTightenToRoundedCard(bestShopCard, panelW);
+        UIView *tightDesc = ViSubDescTightenToRoundedCard(bestDescCard, panelW);
+
+        // Trường hợp 1: Cả 2 cùng nằm trong 1 thẻ cha màu nâu
+        UIView *common = ViSubDescFindCommonValidAncestor(tightShop, tightDesc, panel);
+        if (common) {
+            UIView *tightCommon = ViSubDescTightenToRoundedCard(common, panelW);
+            return @{ @"host": tightCommon, @"isUnion": @NO };
+        }
+
+        // Trường hợp 2: YouTube tách thành 2 cell riêng trong cùng UIScrollView -> gộp khít khung union đè trọn cả 2
+        UIScrollView *svA = ViSubDescEnclosingScrollView(tightShop);
+        UIScrollView *svB = ViSubDescEnclosingScrollView(tightDesc);
+        if (svA && svA == svB) {
+            CGRect rA = [tightShop.superview convertRect:tightShop.frame toView:svA];
+            CGRect rB = [tightDesc.superview convertRect:tightDesc.frame toView:svA];
+            CGRect unionRect = CGRectUnion(rA, rB);
+            if (unionRect.size.height >= 48.0 && unionRect.size.height <= panelH * 0.85) {
+                return @{
+                    @"host": svA,
+                    @"isUnion": @YES,
+                    @"frame": [NSValue valueWithCGRect:unionRect],
+                };
+            }
+        }
+    }
+
+    UIView *single = bestDescCard ?: bestShopCard;
+    if (!single) return nil;
+    UIView *tightSingle = ViSubDescTightenToRoundedCard(single, panelW);
+    return @{ @"host": tightSingle, @"isUnion": @NO };
 }
 
-static void ViSubDescCleanupStaleButtons(UIView *root, UIView *activeCard) {
+static void ViSubDescCleanupStaleButtons(UIView *root, UIView *activeHost) {
     if (!root) return;
     for (UIView *sub in [root.subviews copy]) {
         if (sub.tag == kViSubDescButtonTag) {
-            if (root != activeCard) {
+            if (root != activeHost) {
                 [sub removeFromSuperview];
             }
             continue;
         }
         if (sub.tag == kViSubDescDropdownTag) continue;
-        ViSubDescCleanupStaleButtons(sub, activeCard);
+        ViSubDescCleanupStaleButtons(sub, activeHost);
     }
 }
 #pragma mark - Clip Audio Volume Hooks (0% - 100% khi bật ViSub dubbing)
@@ -3056,7 +3158,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 %end
 
-#pragma mark - Hook YTEngagementPanelView (Nút bấm & Khung xổ mô tả đầy đủ)
+#pragma mark - Hook YTEngagementPanelView (Nút bấm màu nâu đè trọn ô màu nâu)
 
 %hook YTEngagementPanelView
 
@@ -3160,34 +3262,61 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
         objc_setAssociatedObject(self, kViSubDescLastVideoIDKey, vid, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
 
-    UIView *targetCard = ViSubDescLocateTargetCard(self, info);
-    if (!targetCard) return;
+    NSDictionary *placement = ViSubDescLocateTargetPlacement(self, info);
+    if (!placement) return;
 
-    ViSubDescCleanupStaleButtons(self, targetCard);
-    targetCard.userInteractionEnabled = YES;
+    UIView *hostView = placement[@"host"];
+    BOOL isUnion = [placement[@"isUnion"] boolValue];
+    if (!hostView) return;
+
+    ViSubDescCleanupStaleButtons(self, hostView);
+    hostView.userInteractionEnabled = YES;
 
     BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
-    ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[targetCard viewWithTag:kViSubDescButtonTag];
+    ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[hostView viewWithTag:kViSubDescButtonTag];
+
+    // Nếu chế độ gắn thay đổi (gộp 2 cell vs gắn 1 cell) thì tạo lại cho sạch constraint
+    if (btn && btn.translatesAutoresizingMaskIntoConstraints != isUnion) {
+        [btn removeFromSuperview];
+        btn = nil;
+    }
 
     if (!btn) {
         btn = [[ViSubDescButtonCard alloc] initWithFrame:CGRectZero];
         btn.tag = kViSubDescButtonTag;
+        btn.layer.zPosition = 999.0;
         __weak typeof(self) weakSelf = self;
         btn.onTap = ^{
             [weakSelf visub_desc_toggleDropdown];
         };
-        [targetCard addSubview:btn];
-        [NSLayoutConstraint activateConstraints:@[
-            [btn.topAnchor constraintEqualToAnchor:targetCard.topAnchor],
-            [btn.bottomAnchor constraintEqualToAnchor:targetCard.bottomAnchor],
-            [btn.leadingAnchor constraintEqualToAnchor:targetCard.leadingAnchor],
-            [btn.trailingAnchor constraintEqualToAnchor:targetCard.trailingAnchor],
-        ]];
-    } else if (targetCard.subviews.lastObject != btn) {
-        [targetCard bringSubviewToFront:btn];
+        [hostView addSubview:btn];
+
+        if (isUnion) {
+            btn.translatesAutoresizingMaskIntoConstraints = YES;
+            btn.autoresizingMask = UIViewAutoresizingNone;
+        } else {
+            btn.translatesAutoresizingMaskIntoConstraints = NO;
+            [NSLayoutConstraint activateConstraints:@[
+                [btn.topAnchor constraintEqualToAnchor:hostView.topAnchor],
+                [btn.bottomAnchor constraintEqualToAnchor:hostView.bottomAnchor],
+                [btn.leadingAnchor constraintEqualToAnchor:hostView.leadingAnchor],
+                [btn.trailingAnchor constraintEqualToAnchor:hostView.trailingAnchor],
+            ]];
+        }
+    } else if (hostView.subviews.lastObject != btn) {
+        [hostView bringSubviewToFront:btn];
     }
 
-    [btn applyCornerRadius:targetCard.layer.cornerRadius];
+    if (isUnion) {
+        CGRect unionRect = [placement[@"frame"] CGRectValue];
+        if (!CGRectEqualToRect(btn.frame, unionRect)) {
+            btn.frame = unionRect;
+        }
+        [btn applyCornerRadius:14.0];
+    } else {
+        [btn applyCornerRadius:MAX(14.0, hostView.layer.cornerRadius)];
+    }
+
     [btn updateStateWithExpanded:isOpen];
 }
 
