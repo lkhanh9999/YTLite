@@ -2353,7 +2353,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
 #pragma mark - Khung xổ toàn bộ nội dung mô tả
 
 @interface ViSubDescDropdownView : UIView
-@property (nonatomic, strong) UIButton *copyBtn;
+@property (nonatomic, strong) UIButton *btnCopy;
 @property (nonatomic, strong) UIButton *collapseBtn;
 @property (nonatomic, strong) UITextView *textView;
 @property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
@@ -2386,16 +2386,16 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         headerTitle.font = [UIFont boldSystemFontOfSize:15.5];
         headerTitle.textColor = [UIColor labelColor];
 
-        _copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        _copyBtn.translatesAutoresizingMaskIntoConstraints = NO;
-        [_copyBtn setTitle:@" Sao chép" forState:UIControlStateNormal];
-        [_copyBtn setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
-        _copyBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-        _copyBtn.tintColor = ViSubDescAccentColor();
-        _copyBtn.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.14];
-        _copyBtn.layer.cornerRadius = 8.0;
-        _copyBtn.contentEdgeInsets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
-        [_copyBtn addTarget:self action:@selector(handleCopy) forControlEvents:UIControlEventTouchUpInside];
+        _btnCopy = [UIButton buttonWithType:UIButtonTypeSystem];
+        _btnCopy.translatesAutoresizingMaskIntoConstraints = NO;
+        [_btnCopy setTitle:@" Sao chép" forState:UIControlStateNormal];
+        [_btnCopy setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
+        _btnCopy.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        _btnCopy.tintColor = ViSubDescAccentColor();
+        _btnCopy.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.14];
+        _btnCopy.layer.cornerRadius = 8.0;
+        _btnCopy.contentEdgeInsets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
+        [_btnCopy addTarget:self action:@selector(handleCopy) forControlEvents:UIControlEventTouchUpInside];
 
         _collapseBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         _collapseBtn.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2426,7 +2426,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         _textView.textContainerInset = UIEdgeInsetsMake(14.0, 16.0, 42.0, 16.0);
 
         [topBar addSubview:headerTitle];
-        [topBar addSubview:_copyBtn];
+        [topBar addSubview:_btnCopy];
         [topBar addSubview:_collapseBtn];
         [topBar addSubview:divider];
 
@@ -2445,10 +2445,10 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
             [_collapseBtn.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor constant:-12.0],
             [_collapseBtn.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
 
-            [_copyBtn.trailingAnchor constraintEqualToAnchor:_collapseBtn.leadingAnchor constant:-8.0],
-            [_copyBtn.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+            [_btnCopy.trailingAnchor constraintEqualToAnchor:_collapseBtn.leadingAnchor constant:-8.0],
+            [_btnCopy.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
 
-            [headerTitle.trailingAnchor constraintLessThanOrEqualToAnchor:_copyBtn.leadingAnchor constant:-8.0],
+            [headerTitle.trailingAnchor constraintLessThanOrEqualToAnchor:_btnCopy.leadingAnchor constant:-8.0],
 
             [divider.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor],
             [divider.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor],
@@ -2517,14 +2517,14 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
 - (void)handleCopy {
     if (!self.rawDescription.length) return;
     [UIPasteboard generalPasteboard].string = self.rawDescription;
-    [self.copyBtn setTitle:@" Đã chép" forState:UIControlStateNormal];
-    [self.copyBtn setImage:[UIImage systemImageNamed:@"checkmark"] forState:UIControlStateNormal];
+    [self.btnCopy setTitle:@" Đã chép" forState:UIControlStateNormal];
+    [self.btnCopy setImage:[UIImage systemImageNamed:@"checkmark"] forState:UIControlStateNormal];
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        [s.copyBtn setTitle:@" Sao chép" forState:UIControlStateNormal];
-        [s.copyBtn setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
+        [s.btnCopy setTitle:@" Sao chép" forState:UIControlStateNormal];
+        [s.btnCopy setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
     });
 }
 
