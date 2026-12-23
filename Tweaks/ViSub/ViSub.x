@@ -9,15 +9,17 @@ static NSString *const kViSubControlsNotification = @"ViSubControlsVisibilityCha
 static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
 static const void *kViSubRegisteredAudioKey = &kViSubRegisteredAudioKey;
 static const void *kViSubOrigVolumeKey = &kViSubOrigVolumeKey;
-static const void *kViSubUtteranceTokenKey = &kViSubUtteranceTokenKey;
+
+// Hằng số cho tính năng nút bấm xổ mô tả đầy đủ
+static const NSInteger kViSubDescButtonTag = 87429;
+static const NSInteger kViSubDescDropdownTag = 87430;
+static const void *kViSubDescScanPendingKey = &kViSubDescScanPendingKey;
+static const void *kViSubDescScanTimerKey = &kViSubDescScanTimerKey;
+static const void *kViSubDescDropdownOpenKey = &kViSubDescDropdownOpenKey;
+static const void *kViSubDescLastVideoIDKey = &kViSubDescLastVideoIDKey;
 
 static volatile float gViSubClipVolumeScale = 1.0f;
 static __thread BOOL gViSubInternalVolumeSet = NO;
-
-typedef NS_ENUM(NSInteger, ViSubVoiceMode) {
-    ViSubVoiceModeGoogle = 0, // Giọng Google TTS tích hợp sẵn
-    ViSubVoiceModeLinh = 1,   // Chỉ giọng Linh (Nâng cao) mặc định của iOS
-};
 
 #pragma mark - Forward Declarations (Khớp YouTube iOS runtime)
 
@@ -60,6 +62,27 @@ typedef NS_ENUM(NSInteger, ViSubVoiceMode) {
 
 @interface YTCaptionViewController : UIViewController
 - (UIView *)captionView;
+@end
+
+@interface YTEngagementPanelIdentifier : NSObject
+@property (nonatomic, copy, readonly) NSString *identifierString;
+@end
+
+@interface YTEngagementPanelView : UIView
+@property (nonatomic, weak, readonly) id resizeDelegate;
+@property (nonatomic, copy, readonly) YTEngagementPanelIdentifier *panelIdentifier;
+@property (nonatomic, assign, readonly) UIView *headerView;
+@end
+
+@interface YTEngagementPanelView (ViSubDesc)
+- (BOOL)visub_desc_isDescriptionPanel;
+- (void)visub_desc_scheduleScan;
+- (void)visub_desc_startScanTimer;
+- (void)visub_desc_stopScanTimer;
+- (void)visub_desc_scanAndReplaceCard;
+- (void)visub_desc_toggleDropdown;
+- (void)visub_desc_showDropdown;
+- (void)visub_desc_hideDropdownAnimated:(BOOL)animated;
 @end
 
 @interface YTSettingsCell : UITableViewCell
@@ -187,6 +210,7 @@ static void ViSubUpdateAllClipVolumes(float scale) {
         ViSubApplyClipVolumeToTarget(target, clampedScale);
     }
 }
+
 #pragma mark - Settings Helpers
 
 static NSString *const kPrefSubEnabled = @"ViSub_Enabled";
@@ -196,7 +220,6 @@ static NSString *const kPrefFontSize = @"ViSub_FontSize";
 static NSString *const kPrefDubEnabled = @"ViSub_DubEnabled";
 static NSString *const kPrefDubRate = @"ViSub_DubRate";
 static NSString *const kPrefOriginalVolume = @"ViSub_OriginalVolume";
-static NSString *const kPrefVoiceMode = @"ViSub_VoiceMode";
 
 static void ViSubInitDefaults(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -208,7 +231,6 @@ static void ViSubInitDefaults(void) {
         kPrefDubEnabled: @NO,
         kPrefDubRate: @(1.15),
         kPrefOriginalVolume: @(80),
-        kPrefVoiceMode: @(ViSubVoiceModeGoogle),
     }];
 }
 
@@ -253,15 +275,6 @@ static void ViSubSetDouble(double val, NSString *key) {
     [[NSUserDefaults standardUserDefaults] setDouble:val forKey:key];
 }
 
-static ViSubVoiceMode ViSubCurrentVoiceMode(void) {
-    NSInteger raw = ViSubInt(kPrefVoiceMode);
-    return (raw == ViSubVoiceModeLinh) ? ViSubVoiceModeLinh : ViSubVoiceModeGoogle;
-}
-
-static void ViSubSetVoiceMode(ViSubVoiceMode mode) {
-    ViSubSetInt((NSInteger)mode, kPrefVoiceMode);
-}
-
 static NSInteger ViSubClipVolumePercent(void) {
     NSNumber *val = [[NSUserDefaults standardUserDefaults] objectForKey:kPrefOriginalVolume];
     if (!val) return 80;
@@ -284,80 +297,6 @@ static NSURLRequest *ViSubCleanRequest(NSURL *url) {
     return req;
 }
 
-#pragma mark - iOS Linh (Enhanced / Nâng cao) Voice Helpers
-
-static BOOL ViSubIsEnhancedLinhVoice(AVSpeechSynthesisVoice *voice) {
-    if (!voice) return NO;
-    NSString *lang = [voice.language lowercaseString] ?: @"";
-    NSString *name = [voice.name lowercaseString] ?: @"";
-    NSString *ident = [voice.identifier lowercaseString] ?: @"";
-
-    if (![lang hasPrefix:@"vi"]) return NO;
-    if (![name containsString:@"linh"] && ![ident containsString:@"linh"]) return NO;
-
-    // Loại bỏ tuyệt đối bản thường (compact / 1,8 MB)
-    if ([ident containsString:@"compact"]) return NO;
-
-    BOOL isEnhanced = (voice.quality == AVSpeechSynthesisVoiceQualityEnhanced) || [ident containsString:@"enhanced"];
-    return isEnhanced;
-}
-
-static AVSpeechSynthesisVoice * _Nullable ViSubFindLinhEnhancedVoice(void) {
-    @try {
-        // Ưu tiên định danh chính xác trên iOS 16.6.1
-        AVSpeechSynthesisVoice *direct = [AVSpeechSynthesisVoice voiceWithIdentifier:@"com.apple.voice.enhanced.vi-VN.Linh"];
-        if (ViSubIsEnhancedLinhVoice(direct)) {
-            return direct;
-        }
-
-        // Dự phòng quét danh sách giọng đã cài trên máy (vẫn chỉ nhận bản Enhanced)
-        for (AVSpeechSynthesisVoice *voice in [AVSpeechSynthesisVoice speechVoices]) {
-            if (ViSubIsEnhancedLinhVoice(voice)) {
-                return voice;
-            }
-        }
-    } @catch (NSException *e) {
-    }
-    return nil;
-}
-
-static BOOL ViSubIsLinhEnhancedAvailable(void) {
-    return (ViSubFindLinhEnhancedVoice() != nil);
-}
-
-static double ViSubEstimateVietnameseDuration(NSString *text) {
-    if (!text.length) return 0.5;
-    NSArray<NSString *> *parts = [text componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    NSUInteger wordCount = 0;
-    NSUInteger charCount = 0;
-    for (NSString *w in parts) {
-        if (w.length > 0) {
-            wordCount += 1;
-            charCount += w.length;
-        }
-    }
-    if (wordCount == 0) return 0.5;
-
-    // Giọng Việt tự nhiên (Linh Nâng cao) ở tốc độ chuẩn: ~3.7 từ/giây, ~15 ký tự/giây
-    double byWords = (double)wordCount / 3.7;
-    double byChars = (double)charCount / 15.0;
-    return MAX(0.35, 0.6 * byWords + 0.4 * byChars);
-}
-
-static float ViSubMapAdaptiveRateToAVSpeechRate(double adaptiveRate) {
-    // AVSpeechUtteranceDefaultSpeechRate (~0.5) ~ 1.0x
-    double defaultRate = (double)AVSpeechUtteranceDefaultSpeechRate;
-    double mapped;
-    if (adaptiveRate <= 1.0) {
-        mapped = defaultRate * (0.72 + 0.28 * adaptiveRate);
-    } else {
-        mapped = defaultRate + (adaptiveRate - 1.0) * 0.20;
-    }
-    double minR = (double)AVSpeechUtteranceMinimumSpeechRate;
-    double maxR = (double)AVSpeechUtteranceMaximumSpeechRate;
-    return (float)MAX(minR, MIN(maxR, mapped));
-}
-
 #pragma mark - Subtitle Cue Model
 
 @interface ViSubCue : NSObject
@@ -370,6 +309,7 @@ static float ViSubMapAdaptiveRateToAVSpeechRate(double adaptiveRate) {
 
 @implementation ViSubCue
 @end
+
 #pragma mark - Text, Speech Pace & Translation Utilities
 
 static BOOL ViSubHasAlphanumeric(NSString *input) {
@@ -485,6 +425,7 @@ static double ViSubEstimateCuePace(NSString *enText, NSTimeInterval durationSec)
     }
     if (wordCount == 0) return 1.0;
 
+    // Tốc độ nói tiếng Anh tự nhiên trung bình: ~2.45 từ/giây, ~13.2 ký tự/giây
     double wpsRatio = ((double)wordCount / durationSec) / 2.45;
     double cpsRatio = ((double)charCount / durationSec) / 13.2;
     double combined = 0.6 * wpsRatio + 0.4 * cpsRatio;
@@ -911,6 +852,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 }
 
 @end
+
 #pragma mark - Overlay UI View
 
 @interface ViSubOverlayView : UIView
@@ -923,8 +865,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, strong) UIView *volumePopup;
 @property (nonatomic, strong) UISlider *volumeSlider;
 @property (nonatomic, strong) UILabel *volumePercentLabel;
-@property (nonatomic, strong) UIButton *voiceGoogleBtn;
-@property (nonatomic, strong) UIButton *voiceLinhBtn;
 @property (nonatomic, assign) NSUInteger volumePopupToken;
 @property (nonatomic, strong) NSLayoutConstraint *bottomConstraint;
 @property (nonatomic, strong) NSLayoutConstraint *centerXConstraint;
@@ -934,7 +874,6 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, copy) void (^onToggleSub)(void);
 @property (nonatomic, copy) void (^onToggleDub)(void);
 @property (nonatomic, copy) void (^onVolumeChanged)(void);
-@property (nonatomic, copy) void (^onSelectVoiceMode)(ViSubVoiceMode mode);
 - (void)updateWithVi:(NSString *)viText en:(NSString *)enText;
 - (void)showTemporaryStatus:(NSString *)msg duration:(NSTimeInterval)seconds;
 - (void)refreshAppearance;
@@ -1016,13 +955,11 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
         [_quickToolbar addSubview:btnStack];
         [self addSubview:_quickToolbar];
 
-        // Popup nhấn giữ nút 🔊 (5 giây tự ẩn): chỉnh âm lượng gốc + chuyển giọng Google / Linh (Nâng cao)
+        // Thanh trượt mini chỉnh âm lượng tiếng gốc (0% - 100%) ngay trên trình phát khi nhấn giữ nút 🔊
         _volumePopup = [[UIView alloc] init];
         _volumePopup.translatesAutoresizingMaskIntoConstraints = NO;
-        _volumePopup.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.92];
+        _volumePopup.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.90];
         _volumePopup.layer.cornerRadius = 12.0;
-        _volumePopup.layer.borderWidth = 0.5;
-        _volumePopup.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.15].CGColor;
         _volumePopup.hidden = YES;
 
         UILabel *iconLbl = [[UILabel alloc] init];
@@ -1045,42 +982,9 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
         _volumePercentLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightBold];
         _volumePercentLabel.textAlignment = NSTextAlignmentRight;
 
-        UIView *divider = [[UIView alloc] init];
-        divider.translatesAutoresizingMaskIntoConstraints = NO;
-        divider.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
-
-        UILabel *voiceTitleLbl = [[UILabel alloc] init];
-        voiceTitleLbl.translatesAutoresizingMaskIntoConstraints = NO;
-        voiceTitleLbl.text = @"Giọng:";
-        voiceTitleLbl.textColor = [UIColor colorWithWhite:0.9 alpha:0.9];
-        voiceTitleLbl.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
-
-        _voiceGoogleBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        _voiceGoogleBtn.translatesAutoresizingMaskIntoConstraints = NO;
-        [_voiceGoogleBtn setTitle:@"Google" forState:UIControlStateNormal];
-        _voiceGoogleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
-        _voiceGoogleBtn.layer.cornerRadius = 8.0;
-        [_voiceGoogleBtn addTarget:self action:@selector(didTapVoiceGoogle) forControlEvents:UIControlEventTouchUpInside];
-
-        _voiceLinhBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        _voiceLinhBtn.translatesAutoresizingMaskIntoConstraints = NO;
-        [_voiceLinhBtn setTitle:@"Linh (NC)" forState:UIControlStateNormal];
-        _voiceLinhBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
-        _voiceLinhBtn.layer.cornerRadius = 8.0;
-        [_voiceLinhBtn addTarget:self action:@selector(didTapVoiceLinh) forControlEvents:UIControlEventTouchUpInside];
-
-        UIStackView *voiceStack = [[UIStackView alloc] initWithArrangedSubviews:@[_voiceGoogleBtn, _voiceLinhBtn]];
-        voiceStack.translatesAutoresizingMaskIntoConstraints = NO;
-        voiceStack.axis = UILayoutConstraintAxisHorizontal;
-        voiceStack.spacing = 6.0;
-        voiceStack.distribution = UIStackViewDistributionFillEqually;
-
         [_volumePopup addSubview:iconLbl];
         [_volumePopup addSubview:_volumeSlider];
         [_volumePopup addSubview:_volumePercentLabel];
-        [_volumePopup addSubview:divider];
-        [_volumePopup addSubview:voiceTitleLbl];
-        [_volumePopup addSubview:voiceStack];
         [self addSubview:_volumePopup];
 
         _bottomConstraint = [_pillBox.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:_customBottomOffset];
@@ -1096,6 +1000,7 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
             _centerXConstraint,
             [_pillBox.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:0.88],
 
+            // Đặt thanh nút [VI] [🔊] ngay bên dưới cụm nút CC và Cài đặt ở góc trên bên phải
             [_quickToolbar.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:50.0],
             [_quickToolbar.trailingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
             [_quickToolbar.heightAnchor constraintEqualToConstant:28.0],
@@ -1109,36 +1014,20 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
             [_volumePopup.topAnchor constraintEqualToAnchor:_quickToolbar.bottomAnchor constant:8.0],
             [_volumePopup.trailingAnchor constraintEqualToAnchor:_quickToolbar.trailingAnchor],
-            [_volumePopup.widthAnchor constraintEqualToConstant:248.0],
-            [_volumePopup.heightAnchor constraintEqualToConstant:84.0],
+            [_volumePopup.widthAnchor constraintEqualToConstant:220.0],
+            [_volumePopup.heightAnchor constraintEqualToConstant:40.0],
 
             [iconLbl.leadingAnchor constraintEqualToAnchor:_volumePopup.leadingAnchor constant:10.0],
-            [iconLbl.topAnchor constraintEqualToAnchor:_volumePopup.topAnchor constant:10.0],
+            [iconLbl.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
             [iconLbl.widthAnchor constraintEqualToConstant:20.0],
-            [iconLbl.heightAnchor constraintEqualToConstant:22.0],
 
             [_volumeSlider.leadingAnchor constraintEqualToAnchor:iconLbl.trailingAnchor constant:6.0],
-            [_volumeSlider.centerYAnchor constraintEqualToAnchor:iconLbl.centerYAnchor],
+            [_volumeSlider.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
 
             [_volumePercentLabel.leadingAnchor constraintEqualToAnchor:_volumeSlider.trailingAnchor constant:6.0],
             [_volumePercentLabel.trailingAnchor constraintEqualToAnchor:_volumePopup.trailingAnchor constant:-10.0],
-            [_volumePercentLabel.centerYAnchor constraintEqualToAnchor:iconLbl.centerYAnchor],
+            [_volumePercentLabel.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
             [_volumePercentLabel.widthAnchor constraintEqualToConstant:38.0],
-
-            [divider.topAnchor constraintEqualToAnchor:iconLbl.bottomAnchor constant:8.0],
-            [divider.leadingAnchor constraintEqualToAnchor:_volumePopup.leadingAnchor constant:10.0],
-            [divider.trailingAnchor constraintEqualToAnchor:_volumePopup.trailingAnchor constant:-10.0],
-            [divider.heightAnchor constraintEqualToConstant:0.5],
-
-            [voiceTitleLbl.leadingAnchor constraintEqualToAnchor:_volumePopup.leadingAnchor constant:10.0],
-            [voiceTitleLbl.topAnchor constraintEqualToAnchor:divider.bottomAnchor constant:8.0],
-            [voiceTitleLbl.widthAnchor constraintEqualToConstant:42.0],
-            [voiceTitleLbl.heightAnchor constraintEqualToConstant:28.0],
-
-            [voiceStack.leadingAnchor constraintEqualToAnchor:voiceTitleLbl.trailingAnchor constant:6.0],
-            [voiceStack.trailingAnchor constraintEqualToAnchor:_volumePopup.trailingAnchor constant:-10.0],
-            [voiceStack.centerYAnchor constraintEqualToAnchor:voiceTitleLbl.centerYAnchor],
-            [voiceStack.heightAnchor constraintEqualToConstant:28.0],
         ]];
 
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onControlsVisibility:) name:kViSubControlsNotification object:nil];
@@ -1169,7 +1058,7 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (self.hidden || self.alpha < 0.01) return nil;
-    if (!self.volumePopup.hidden && self.volumePopup.alpha > 0.05) {
+    if (!self.volumePopup.hidden && self.volumePopup.alpha > 0.1) {
         CGPoint ptPopup = [self convertPoint:point toView:self.volumePopup];
         if (CGRectContainsPoint(self.volumePopup.bounds, ptPopup)) {
             return [self.volumePopup hitTest:ptPopup withEvent:event] ?: self.volumePopup;
@@ -1196,9 +1085,12 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     if (!self.window) return;
     BOOL visible = [note.object boolValue];
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!visible && (self.volumeSlider.isTracking || !self.volumePopup.hidden)) return;
+        if (!visible && self.volumeSlider.isTracking) return;
         [UIView animateWithDuration:0.2 animations:^{
             self.quickToolbar.alpha = visible ? 1.0 : 0.0;
+            if (!visible) {
+                self.volumePopup.hidden = YES;
+            }
         }];
     });
 }
@@ -1222,54 +1114,30 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     if (self.onToggleDub) self.onToggleDub();
 }
 
-- (void)didTapVoiceGoogle {
-    if (self.onSelectVoiceMode) self.onSelectVoiceMode(ViSubVoiceModeGoogle);
-    [self refreshAppearance];
-    [self scheduleHideVolumePopup];
-}
-
-- (void)didTapVoiceLinh {
-    if (self.onSelectVoiceMode) self.onSelectVoiceMode(ViSubVoiceModeLinh);
-    [self refreshAppearance];
-    [self scheduleHideVolumePopup];
-}
-
 - (void)scheduleHideVolumePopup {
     self.volumePopupToken += 1;
     NSUInteger token = self.volumePopupToken;
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) strongSelf = weakSelf;
         if (!strongSelf || token != strongSelf.volumePopupToken) return;
         if (strongSelf.volumeSlider.isTracking) {
             [strongSelf scheduleHideVolumePopup];
             return;
         }
-        [UIView animateWithDuration:0.22 animations:^{
-            strongSelf.volumePopup.alpha = 0.0;
-        } completion:^(BOOL finished) {
-            (void)finished;
-            if (token == strongSelf.volumePopupToken) {
-                strongSelf.volumePopup.hidden = YES;
-                strongSelf.volumePopup.alpha = 1.0;
-            }
-        }];
+        strongSelf.volumePopup.hidden = YES;
     });
 }
 
 - (void)handleDubLongPress:(UILongPressGestureRecognizer *)gesture {
     if (gesture.state == UIGestureRecognizerStateBegan) {
-        BOOL shouldShow = self.volumePopup.hidden || self.volumePopup.alpha < 0.05;
-        if (shouldShow) {
+        BOOL nextHidden = !self.volumePopup.hidden;
+        if (!nextHidden) {
             [self refreshAppearance];
             self.volumePopup.hidden = NO;
-            self.volumePopup.alpha = 1.0;
-            self.quickToolbar.alpha = 1.0;
             [self scheduleHideVolumePopup];
         } else {
-            self.volumePopupToken += 1;
             self.volumePopup.hidden = YES;
-            self.volumePopup.alpha = 1.0;
         }
     }
 }
@@ -1287,10 +1155,6 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     BOOL dubOn = ViSubBool(kPrefDubEnabled);
     NSInteger fontSize = MAX((NSInteger)13, ViSubInt(kPrefFontSize));
     NSInteger pct = ViSubClipVolumePercent();
-    ViSubVoiceMode mode = ViSubCurrentVoiceMode();
-
-    UIColor *activeBlue = [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:0.95];
-    UIColor *inactiveBg = [UIColor colorWithWhite:1.0 alpha:0.15];
 
     self.viLabel.font = [UIFont boldSystemFontOfSize:(CGFloat)fontSize];
     self.enLabel.font = [UIFont systemFontOfSize:MAX(11.0, (CGFloat)fontSize * 0.78)];
@@ -1299,14 +1163,8 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     self.subToggleBtn.backgroundColor = subOn ? [UIColor colorWithRed:1.0 green:0.0 blue:0.2 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.16];
     [self.subToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
 
-    self.dubToggleBtn.backgroundColor = dubOn ? activeBlue : [UIColor colorWithWhite:1.0 alpha:0.16];
+    self.dubToggleBtn.backgroundColor = dubOn ? [UIColor colorWithRed:0.05 green:0.65 blue:0.91 alpha:0.95] : [UIColor colorWithWhite:1.0 alpha:0.16];
     [self.dubToggleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-
-    self.voiceGoogleBtn.backgroundColor = (mode == ViSubVoiceModeGoogle) ? activeBlue : inactiveBg;
-    [self.voiceGoogleBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-
-    self.voiceLinhBtn.backgroundColor = (mode == ViSubVoiceModeLinh) ? activeBlue : inactiveBg;
-    [self.voiceLinhBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
 
     if (!self.volumeSlider.isTracking) {
         self.volumeSlider.value = (float)pct;
@@ -1379,12 +1237,11 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     objc_setAssociatedObject(vc, kViSubIsWatchKey, @(isWatch), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     return isWatch;
 }
-#pragma mark - ViSub Core Manager (Subtitles + Google TTS / Linh Enhanced Dubbing)
 
-@interface ViSubManager : NSObject <AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate>
+#pragma mark - ViSub Core Manager (Subtitles + Google TTS Dubbing)
+
+@interface ViSubManager : NSObject <AVAudioPlayerDelegate>
 @property (nonatomic, strong) AVAudioPlayer *audioPlayer;
-@property (nonatomic, strong) AVSpeechSynthesizer *speechSynthesizer;
-@property (nonatomic, strong) AVSpeechUtterance *activeUtterance;
 @property (nonatomic, strong) NSURLSessionDataTask *activeTtsTask;
 @property (nonatomic, strong) NSCache<NSString *, NSArray<ViSubCue *> *> *videoCueCache;
 @property (nonatomic, strong) NSCache<NSString *, NSString *> *livePhraseCache;
@@ -1408,8 +1265,8 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 @property (nonatomic, assign) BOOL isVideoPaused;
 @property (nonatomic, assign) NSInteger playingAdvanceCount;
 @property (nonatomic, assign) BOOL didShowMissingTrackToast;
-@property (nonatomic, assign) BOOL didWarnMissingLinh;
 
+// Bộ nhận diện tốc độ nói nhân vật & tái đồng bộ tự động khi bỏ qua / trễ nhịp
 @property (nonatomic, assign) double detectedSpeakerPace;
 @property (nonatomic, assign) double smoothedDubRate;
 @property (nonatomic, assign) NSTimeInterval activeCueStartSec;
@@ -1428,7 +1285,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)applyNativeCaptionVisibility;
 - (void)updateClipAudioVolumeState;
 - (void)ensureAudioSessionActive;
-- (void)selectVoiceMode:(ViSubVoiceMode)mode;
 - (void)onVideoTimeChanged:(NSTimeInterval)timeSec;
 - (void)onSeek;
 - (void)stopDubbing;
@@ -1437,7 +1293,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)handleLiveCaptionView:(UIView *)captionView;
 - (void)speakText:(NSString *)text hardDeadline:(NSTimeInterval)hardDeadline fallbackDuration:(NSTimeInterval)fallbackDuration;
 - (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token retryCount:(NSInteger)retryCount;
-- (void)playNextLinhChunkWithToken:(NSUInteger)token;
 - (void)finishCurrentSpeechIfMatchingToken:(NSUInteger)token;
 - (double)currentVideoPlaybackRate;
 @end
@@ -1461,12 +1316,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         _livePhraseCache = [[NSCache alloc] init];
         _livePhraseCache.countLimit = 300;
         _pendingAudioChunks = [NSMutableArray array];
-        _speechSynthesizer = [[AVSpeechSynthesizer alloc] init];
-        _speechSynthesizer.delegate = self;
-        @try {
-            _speechSynthesizer.usesApplicationAudioSession = YES;
-        } @catch (NSException *e) {
-        }
         _lastSpokenCueIdx = -1;
         _activeSpokenCueIdx = -1;
         _activeCueStartSec = -1.0;
@@ -1478,7 +1327,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         _needsResyncAfterSkip = NO;
         _playingAdvanceCount = 0;
         _didShowMissingTrackToast = NO;
-        _didWarnMissingLinh = NO;
     }
     return self;
 }
@@ -1522,36 +1370,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     ViSubUpdateAllClipVolumes(scale);
 }
 
-- (void)selectVoiceMode:(ViSubVoiceMode)mode {
-    if (mode == ViSubVoiceModeLinh) {
-        if (!ViSubFindLinhEnhancedVoice()) {
-            ViSubSetVoiceMode(ViSubVoiceModeGoogle);
-            [self.overlayView refreshAppearance];
-            [self.overlayView showTemporaryStatus:@"ViSub: Chưa tải giọng Linh (Nâng cao) trong Cài đặt iOS" duration:3.0];
-            return;
-        }
-    }
-
-    ViSubSetVoiceMode(mode);
-    self.didWarnMissingLinh = NO;
-    [self stopDubbing];
-    [self.overlayView refreshAppearance];
-
-    NSString *voiceName = (mode == ViSubVoiceModeLinh) ? @"Linh (Nâng cao)" : @"Google TTS";
-    [self.overlayView showTemporaryStatus:[NSString stringWithFormat:@"ViSub: Đã chọn giọng %@", voiceName] duration:2.0];
-
-    if (ViSubBool(kPrefDubEnabled) && !self.isVideoPaused) {
-        self.lastSpokenCueIdx = -1;
-        self.needsResyncAfterSkip = YES;
-        if (self.currentCues.count > 0) {
-            [self onVideoTimeChanged:MAX(0.0, self.lastVideoTime)];
-        } else if (self.nativeCaptionView) {
-            self.lastLiveEnText = @"";
-            [self handleLiveCaptionView:self.nativeCaptionView];
-        }
-    }
-}
-
 - (void)ensureOverlayOnPlayerVC:(YTPlayerViewController *)playerVC {
     if (![self isMainWatchPlayerVC:playerVC]) return;
     UIView *target = playerVC.view;
@@ -1591,9 +1409,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
                 weakSelf.lastSpokenCueIdx = -1;
                 weakSelf.needsResyncAfterSkip = YES;
                 weakSelf.didShowMissingTrackToast = NO;
-                weakSelf.didWarnMissingLinh = NO;
-                NSString *voiceLabel = (ViSubCurrentVoiceMode() == ViSubVoiceModeLinh) ? @"Linh NC" : @"Google";
-                NSString *msg = [NSString stringWithFormat:@"ViSub: Bật %@ (gốc %ld%% • giữ 🔊 chỉnh)", voiceLabel, (long)ViSubClipVolumePercent()];
+                NSString *msg = [NSString stringWithFormat:@"ViSub: Bật lồng tiếng (tiếng gốc %ld%% • giữ 🔊 chỉnh)", (long)ViSubClipVolumePercent()];
                 [weakSelf.overlayView showTemporaryStatus:msg duration:2.5];
                 if (!weakSelf.currentCues.count && weakSelf.activePlayerVC) {
                     weakSelf.trackFetchAttempts = 0;
@@ -1605,9 +1421,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         };
         existing.onVolumeChanged = ^{
             [weakSelf updateClipAudioVolumeState];
-        };
-        existing.onSelectVoiceMode = ^(ViSubVoiceMode mode) {
-            [weakSelf selectVoiceMode:mode];
         };
         [target addSubview:existing];
         [NSLayoutConstraint activateConstraints:@[
@@ -1641,6 +1454,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 
     if (!vid.length || samePlayerAndVideo) return;
 
+    // Nếu trùng với video đang xem trước khi xoay ngang/dọc hoặc chuyển container, giữ nguyên trạng thái bật ViSub
     BOOL isSameObservedVideo = (self.lastObservedVideoID.length && [vid isEqualToString:self.lastObservedVideoID]);
 
     self.currentVideoID = vid;
@@ -1661,13 +1475,13 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
         self.isVideoPaused = NO;
         self.playingAdvanceCount = 0;
         self.didShowMissingTrackToast = NO;
-        self.didWarnMissingLinh = NO;
         self.detectedSpeakerPace = 1.0;
         self.smoothedDubRate = MAX(0.85, MIN(1.65, ViSubDouble(kPrefDubRate)));
         self.needsResyncAfterSkip = NO;
         [self stopDubbing];
         [self.overlayView updateWithVi:@"" en:@""];
 
+        // Chỉ tắt lồng tiếng khi mở một clip mới hoàn toàn (không tắt khi xoay màn hình ngang/dọc)
         ViSubSetBool(NO, kPrefDubEnabled);
     }
 
@@ -1680,6 +1494,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 }
 
 - (void)onMiniplayerClosedIfPlayerView:(YTPlayerView *)playerView {
+    // Chỉ đóng thật sự khi view của player hiện tại không còn nằm trong window nào (tránh nhầm khi xoay ngang/dọc)
     if (playerView && playerView.window) return;
     if (self.activePlayerVC && self.activePlayerVC.isViewLoaded && self.activePlayerVC.view.window) return;
     [self onMiniplayerClosed];
@@ -1690,7 +1505,6 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     self.isVideoPaused = NO;
     self.playingAdvanceCount = 0;
     self.didShowMissingTrackToast = NO;
-    self.didWarnMissingLinh = NO;
     self.currentVideoID = nil;
     self.lastObservedVideoID = nil;
     self.currentCues = nil;
@@ -1701,6 +1515,7 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
     [self stopDubbing];
     [self.overlayView refreshAppearance];
 }
+
 - (nullable NSString *)extractEnglishBaseUrlFromPlayerVC:(YTPlayerViewController *)playerVC {
     @try {
         id resp = playerVC.playerResponse;
@@ -1922,6 +1737,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     NSString *rawEn = ViSubDecodeEntities([lines componentsJoinedByString:@" "]);
     NSString *enText = ViSubStripArrowsAndMusicTags(rawEn);
 
+    // Bỏ qua và im lặng hoàn toàn khi gặp >> hoặc [Music]
     if (!enText.length || !ViSubHasAlphanumeric(enText)) {
         if (rawEn.length) {
             self.lastLiveEnText = @"";
@@ -1983,7 +1799,8 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         });
     });
 }
-#pragma mark - Time Sync & Adaptive Dubbing (Google TTS / Linh Enhanced)
+
+#pragma mark - Time Sync & Adaptive Google TTS Dubbing
 
 - (NSTimeInterval)computeHardDeadlineForCueAtIndex:(NSInteger)idx {
     ViSubCue *cue = self.currentCues[idx];
@@ -1998,6 +1815,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     }
 
     if (nextSpeechCue) {
+        // Chừa 0.10s trước khi câu kế tiếp bắt đầu và không mượn quá 0.45s khoảng lặng sau câu hiện tại
         NSTimeInterval gapSafeLimit = MAX(cue.startSec + 0.35, nextSpeechCue.startSec - 0.10);
         return MIN(gapSafeLimit, cue.endSec + 0.45);
     }
@@ -2048,6 +1866,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     ViSubCue *cue = self.currentCues[idx];
     [self.overlayView updateWithVi:(cue.viText.length ? cue.viText : @"Đang dịch...") en:cue.enText];
 
+    // Nếu câu cũ bị đọc trễ lấn sang câu mới của nhân vật chính, ngắt phần trễ và kích hoạt tái đồng bộ tốc độ ngay
     if (self.isSpeaking && self.activeSpokenCueIdx >= 0 && idx > self.activeSpokenCueIdx && self.activeCueHardDeadline > 0.0 && timeSec > self.activeCueHardDeadline + 0.08) {
         self.needsResyncAfterSkip = YES;
         [self stopDubbing];
@@ -2057,6 +1876,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         self.lastSpokenCueIdx = idx;
         NSString *dubText = ViSubSanitizeTextForDubbing(cue.viText, cue.enText);
         if (dubText.length > 0) {
+            // Cập nhật nhận diện tốc độ nói của nhân vật từ cue hiện tại & cue kế cận
             double localPace = cue.speakerPace;
             if (idx + 1 < (NSInteger)self.currentCues.count) {
                 localPace = 0.7 * localPace + 0.3 * self.currentCues[idx + 1].speakerPace;
@@ -2068,6 +1888,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
             NSTimeInterval hardDeadline = [self computeHardDeadlineForCueAtIndex:idx];
             [self speakText:dubText hardDeadline:hardDeadline fallbackDuration:MAX(0.5, cue.endSec - cue.startSec)];
         } else {
+            // Im lặng và bỏ qua khi gặp >> hoặc [Music], đồng thời kích hoạt tái đồng bộ cho câu nói kế tiếp
             self.needsResyncAfterSkip = YES;
         }
     }
@@ -2095,10 +1916,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
         [self.audioPlayer stop];
         self.audioPlayer = nil;
     }
-    if (self.speechSynthesizer && (self.speechSynthesizer.isSpeaking || self.speechSynthesizer.isPaused || self.activeUtterance != nil)) {
-        self.activeUtterance = nil;
-        [self.speechSynthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
-    }
 }
 
 - (void)speakText:(NSString *)text hardDeadline:(NSTimeInterval)hardDeadline fallbackDuration:(NSTimeInterval)fallbackDuration {
@@ -2109,17 +1926,12 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     self.activeCueHardDeadline = hardDeadline;
     self.activeCueFallbackDuration = fallbackDuration;
 
-    ViSubVoiceMode mode = ViSubCurrentVoiceMode();
-    NSUInteger chunkLimit = (mode == ViSubVoiceModeLinh) ? 320 : 180;
-    NSArray<NSString *> *chunks = ViSubSplitTextForTts(text, chunkLimit);
+    NSArray<NSString *> *chunks = ViSubSplitTextForTts(text, 180);
     [self.pendingAudioChunks removeAllObjects];
     [self.pendingAudioChunks addObjectsFromArray:chunks];
 
-    if (mode == ViSubVoiceModeLinh) {
-        [self playNextLinhChunkWithToken:token];
-    } else {
-        [self playNextGoogleTtsChunkWithToken:token retryCount:0];
-    }
+    // Luôn sử dụng cố định giọng đọc Google TTS tích hợp
+    [self playNextGoogleTtsChunkWithToken:token retryCount:0];
 }
 
 - (double)computeAdaptiveRateForAudioDuration:(NSTimeInterval)audioDuration chunkLength:(NSUInteger)chunkLength {
@@ -2141,6 +1953,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     double chunkShare = (double)chunkLength / (double)MAX((NSUInteger)1, remainingChars);
     double chunkWindow = MAX(0.28, remainingWallWindow * chunkShare);
 
+    // Tính tốc độ chính xác theo thời lượng thực của file âm thanh Google TTS để không trễ sang câu sau
     double requiredRateToFit = MAX(0.20, audioDuration) / chunkWindow;
     double paceAdjustedBase = baseRate * (0.72 + 0.28 * self.detectedSpeakerPace) * videoRate;
     double targetRate = MAX(paceAdjustedBase, requiredRateToFit);
@@ -2150,6 +1963,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
     double nextRate;
     if (resyncActive) {
+        // Tự động canh chỉnh nhanh lại tốc độ đọc trùng lớp với nhân vật chính sau khi bỏ qua hoặc bị trễ
         nextRate = targetRate;
         self.needsResyncAfterSkip = NO;
     } else if (requiredRateToFit > self.smoothedDubRate) {
@@ -2166,49 +1980,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     return finalRate;
 }
 
-- (void)playNextLinhChunkWithToken:(NSUInteger)token {
-    if (token != self.speakToken || self.isVideoPaused || !self.pendingAudioChunks.count) {
-        [self finishCurrentSpeechIfMatchingToken:token];
-        return;
-    }
-
-    if (self.activeCueHardDeadline > 0.0 && self.lastVideoTime > self.activeCueHardDeadline + 0.12) {
-        self.needsResyncAfterSkip = YES;
-        [self finishCurrentSpeechIfMatchingToken:token];
-        return;
-    }
-
-    // Chỉ lấy đúng giọng Linh (Nâng cao), không dùng bản compact 1,8 MB
-    AVSpeechSynthesisVoice *linhEnhanced = ViSubFindLinhEnhancedVoice();
-    if (!linhEnhanced) {
-        if (!self.didWarnMissingLinh) {
-            self.didWarnMissingLinh = YES;
-            [self.overlayView showTemporaryStatus:@"ViSub: Không tìm thấy Linh (Nâng cao) trên iOS" duration:3.0];
-        }
-        [self finishCurrentSpeechIfMatchingToken:token];
-        return;
-    }
-
-    NSString *chunk = self.pendingAudioChunks.firstObject;
-    [self.pendingAudioChunks removeObjectAtIndex:0];
-
-    double estDuration = ViSubEstimateVietnameseDuration(chunk);
-    double adaptiveRate = [self computeAdaptiveRateForAudioDuration:estDuration chunkLength:chunk.length];
-
-    AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:chunk];
-    utterance.voice = linhEnhanced;
-    utterance.rate = ViSubMapAdaptiveRateToAVSpeechRate(adaptiveRate);
-    utterance.volume = 1.0f;
-    utterance.pitchMultiplier = 1.0f;
-    utterance.preUtteranceDelay = 0.0;
-    utterance.postUtteranceDelay = 0.0;
-    objc_setAssociatedObject(utterance, kViSubUtteranceTokenKey, @(token), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    [self ensureAudioSessionActive];
-    self.activeUtterance = utterance;
-    [self.speechSynthesizer speakUtterance:utterance];
-}
-
 - (void)playNextGoogleTtsChunkWithToken:(NSUInteger)token retryCount:(NSInteger)retryCount {
     if (token != self.speakToken || self.isVideoPaused || !self.pendingAudioChunks.count) {
         [self finishCurrentSpeechIfMatchingToken:token];
@@ -2216,6 +1987,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     }
 
     if (self.activeCueHardDeadline > 0.0 && self.lastVideoTime > self.activeCueHardDeadline + 0.12) {
+        // Câu hiện tại đã quá hạn (do mạng phản hồi chậm), bỏ qua và kích hoạt tái đồng bộ cho câu sau
         self.needsResyncAfterSkip = YES;
         [self finishCurrentSpeechIfMatchingToken:token];
         return;
@@ -2300,14 +2072,12 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     [self.pendingAudioChunks removeAllObjects];
 }
 
-#pragma mark - AVAudioPlayerDelegate (Google TTS)
-
 - (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
     (void)player;
     (void)flag;
     dispatch_async(dispatch_get_main_queue(), ^{
         self.audioPlayer = nil;
-        if (!self.isSpeaking || ViSubCurrentVoiceMode() != ViSubVoiceModeGoogle) return;
+        if (!self.isSpeaking) return;
         if (self.pendingAudioChunks.count > 0 && !self.isVideoPaused) {
             [self playNextGoogleTtsChunkWithToken:self.speakToken retryCount:0];
         } else {
@@ -2316,36 +2086,654 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     });
 }
 
-#pragma mark - AVSpeechSynthesizerDelegate (Linh Enhanced iOS)
+@end
+#pragma mark - Description Box Button & Full Dropdown (Thay thế ô khoanh đỏ)
 
-- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
-    (void)synthesizer;
-    NSNumber *tokObj = objc_getAssociatedObject(utterance, kViSubUtteranceTokenKey);
-    NSUInteger uttToken = tokObj ? tokObj.unsignedIntegerValue : 0;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (uttToken != self.speakToken) return;
-        self.activeUtterance = nil;
-        if (!self.isSpeaking || ViSubCurrentVoiceMode() != ViSubVoiceModeLinh) return;
-        if (self.pendingAudioChunks.count > 0 && !self.isVideoPaused) {
-            [self playNextLinhChunkWithToken:self.speakToken];
-        } else {
-            [self finishCurrentSpeechIfMatchingToken:self.speakToken];
+static UIColor *ViSubDescCardBackgroundColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.10 green:0.17 blue:0.20 alpha:1.0];
         }
-    });
+        return [UIColor colorWithWhite:0.93 alpha:1.0];
+    }];
 }
 
-- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didCancelSpeechUtterance:(AVSpeechUtterance *)utterance {
-    (void)synthesizer;
-    NSNumber *tokObj = objc_getAssociatedObject(utterance, kViSubUtteranceTokenKey);
-    NSUInteger uttToken = tokObj ? tokObj.unsignedIntegerValue : 0;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (uttToken != self.speakToken) return;
-        self.activeUtterance = nil;
-        [self finishCurrentSpeechIfMatchingToken:self.speakToken];
-    });
+static UIColor *ViSubDescCardHighlightColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.14 green:0.23 blue:0.27 alpha:1.0];
+        }
+        return [UIColor colorWithWhite:0.86 alpha:1.0];
+    }];
+}
+
+static UIColor *ViSubDescCardBorderColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithWhite:1.0 alpha:0.14];
+        }
+        return [UIColor colorWithWhite:0.0 alpha:0.10];
+    }];
+}
+
+static UIColor *ViSubDescDropdownBackgroundColor(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.07 green:0.08 blue:0.09 alpha:1.0];
+        }
+        return [UIColor systemBackgroundColor];
+    }];
+}
+
+static UIColor *ViSubDescAccentColor(void) {
+    return [UIColor colorWithRed:0.24 green:0.65 blue:1.0 alpha:1.0];
+}
+
+static id ViSubDescSafeValue(id obj, NSString *selectorName) {
+    if (!obj || !selectorName.length) return nil;
+    @try {
+        SEL sel = NSSelectorFromString(selectorName);
+        if ([obj respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            return [obj performSelector:sel];
+#pragma clang diagnostic pop
+        }
+        return [obj valueForKey:selectorName];
+    } @catch (NSException *e) {
+        return nil;
+    }
+}
+
+static NSString *ViSubDescSafeString(id obj, NSString *selectorName) {
+    id val = ViSubDescSafeValue(obj, selectorName);
+    return [val isKindOfClass:[NSString class]] ? (NSString *)val : @"";
+}
+
+static NSString *ViSubDescFormatViews(NSString *rawCount) {
+    if (!rawCount.length) return @"";
+    NSScanner *scanner = [NSScanner scannerWithString:rawCount];
+    long long num = 0;
+    if ([scanner scanLongLong:&num] && scanner.isAtEnd && num >= 0) {
+        NSNumberFormatter *fmt = [[NSNumberFormatter alloc] init];
+        fmt.numberStyle = NSNumberFormatterDecimalStyle;
+        fmt.groupingSeparator = @".";
+        NSString *formatted = [fmt stringFromNumber:@(num)];
+        if (formatted.length) {
+            return [NSString stringWithFormat:@"%@ lượt xem", formatted];
+        }
+    }
+    return rawCount;
+}
+
+static YTPlayerViewController *ViSubDescResolvePlayerVC(YTEngagementPanelView *panel) {
+    // 1) Lấy trực tiếp từ ViSubManager đang quản lý video hiện tại
+    YTPlayerViewController *activeVC = [ViSubManager shared].activePlayerVC;
+    if (activeVC && ViSubDescSafeValue(activeVC, @"playerResponse")) {
+        return activeVC;
+    }
+
+    // 2) Fallback: duyệt ngược chuỗi parentViewController từ resizeDelegate
+    id cur = ViSubDescSafeValue(panel, @"resizeDelegate");
+    for (int i = 0; i < 6 && cur; i++) {
+        id pvc = ViSubDescSafeValue(cur, @"playerViewController");
+        if (pvc) return (YTPlayerViewController *)pvc;
+        if ([NSStringFromClass([cur class]) isEqualToString:@"YTPlayerViewController"]) {
+            return (YTPlayerViewController *)cur;
+        }
+        cur = ViSubDescSafeValue(cur, @"parentViewController");
+    }
+    return activeVC;
+}
+
+static NSDictionary<NSString *, NSString *> *ViSubDescFetchClipInfo(YTEngagementPanelView *panel) {
+    YTPlayerViewController *playerVC = ViSubDescResolvePlayerVC(panel);
+    NSString *videoID = ViSubDescSafeString(playerVC, @"contentVideoID");
+    id resp = ViSubDescSafeValue(playerVC, @"playerResponse");
+    id playerData = ViSubDescSafeValue(resp, @"playerData") ?: resp;
+    id videoDetails = ViSubDescSafeValue(playerData, @"videoDetails");
+
+    NSString *title = ViSubDescSafeString(videoDetails, @"title");
+    NSString *author = ViSubDescSafeString(videoDetails, @"author");
+    NSString *viewCountRaw = ViSubDescSafeString(videoDetails, @"viewCount");
+    NSString *shortDesc = ViSubDescSafeString(videoDetails, @"shortDescription");
+
+    return @{
+        @"videoID": videoID ?: @"",
+        @"title": title ?: @"",
+        @"author": author ?: @"",
+        @"views": ViSubDescFormatViews(viewCountRaw) ?: @"",
+        @"description": shortDesc ?: @"",
+    };
+}
+
+static NSString *ViSubDescNormalizeText(NSString *input) {
+    if (!input.length) return @"";
+    NSString *s = [[input lowercaseString] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+    while ([s containsString:@"  "]) {
+        s = [s stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    }
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+#pragma mark - Nút bấm thay thế ô khoanh đỏ
+
+@interface ViSubDescButtonCard : UIControl
+@property (nonatomic, strong) UILabel *titleLabel;
+@property (nonatomic, strong) UILabel *subtitleLabel;
+@property (nonatomic, strong) UIImageView *chevronView;
+@property (nonatomic, copy) void (^onTap)(void);
+- (void)applyCornerRadius:(CGFloat)radius;
+- (void)updateStateWithExpanded:(BOOL)expanded;
+@end
+
+@implementation ViSubDescButtonCard
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.backgroundColor = ViSubDescCardBackgroundColor();
+        self.layer.cornerRadius = 12.0;
+        self.layer.borderWidth = 1.0;
+        self.layer.borderColor = ViSubDescCardBorderColor().CGColor;
+        self.clipsToBounds = YES;
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+        self.accessibilityLabel = @"Xem đầy đủ mô tả clip";
+
+        UIView *iconBox = [[UIView alloc] init];
+        iconBox.translatesAutoresizingMaskIntoConstraints = NO;
+        iconBox.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.18];
+        iconBox.layer.cornerRadius = 10.0;
+        iconBox.userInteractionEnabled = NO;
+
+        UIImageView *iconView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"doc.text.fill"]];
+        iconView.translatesAutoresizingMaskIntoConstraints = NO;
+        iconView.tintColor = ViSubDescAccentColor();
+        iconView.contentMode = UIViewContentModeScaleAspectFit;
+        iconView.userInteractionEnabled = NO;
+        [iconBox addSubview:iconView];
+
+        _titleLabel = [[UILabel alloc] init];
+        _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _titleLabel.text = @"Xem đầy đủ mô tả clip";
+        _titleLabel.font = [UIFont boldSystemFontOfSize:15.5];
+        _titleLabel.textColor = [UIColor labelColor];
+        _titleLabel.numberOfLines = 1;
+        _titleLabel.userInteractionEnabled = NO;
+
+        _subtitleLabel = [[UILabel alloc] init];
+        _subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _subtitleLabel.text = @"Nhấn để xổ toàn bộ thông tin miêu tả";
+        _subtitleLabel.font = [UIFont systemFontOfSize:12.5];
+        _subtitleLabel.textColor = [UIColor secondaryLabelColor];
+        _subtitleLabel.numberOfLines = 2;
+        _subtitleLabel.userInteractionEnabled = NO;
+
+        UIStackView *textStack = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _subtitleLabel]];
+        textStack.translatesAutoresizingMaskIntoConstraints = NO;
+        textStack.axis = UILayoutConstraintAxisVertical;
+        textStack.spacing = 3.0;
+        textStack.userInteractionEnabled = NO;
+
+        _chevronView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.down.circle.fill"]];
+        _chevronView.translatesAutoresizingMaskIntoConstraints = NO;
+        _chevronView.tintColor = ViSubDescAccentColor();
+        _chevronView.contentMode = UIViewContentModeScaleAspectFit;
+        _chevronView.userInteractionEnabled = NO;
+
+        [self addSubview:iconBox];
+        [self addSubview:textStack];
+        [self addSubview:_chevronView];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
+            [iconBox.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [iconBox.widthAnchor constraintEqualToConstant:40.0],
+            [iconBox.heightAnchor constraintEqualToConstant:40.0],
+
+            [iconView.centerXAnchor constraintEqualToAnchor:iconBox.centerXAnchor],
+            [iconView.centerYAnchor constraintEqualToAnchor:iconBox.centerYAnchor],
+            [iconView.widthAnchor constraintEqualToConstant:21.0],
+            [iconView.heightAnchor constraintEqualToConstant:21.0],
+
+            [textStack.leadingAnchor constraintEqualToAnchor:iconBox.trailingAnchor constant:12.0],
+            [textStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [textStack.trailingAnchor constraintLessThanOrEqualToAnchor:_chevronView.leadingAnchor constant:-10.0],
+
+            [_chevronView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14.0],
+            [_chevronView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_chevronView.widthAnchor constraintEqualToConstant:26.0],
+            [_chevronView.heightAnchor constraintEqualToConstant:26.0],
+        ]];
+
+        [self addTarget:self action:@selector(handleTouchUpInside) forControlEvents:UIControlEventTouchUpInside];
+    }
+    return self;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    [super traitCollectionDidChange:previousTraitCollection];
+    self.layer.borderColor = ViSubDescCardBorderColor().CGColor;
+}
+
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [UIView animateWithDuration:0.12 animations:^{
+        self.backgroundColor = highlighted ? ViSubDescCardHighlightColor() : ViSubDescCardBackgroundColor();
+        self.transform = highlighted ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity;
+    }];
+}
+
+- (void)applyCornerRadius:(CGFloat)radius {
+    self.layer.cornerRadius = (radius >= 6.0) ? radius : 12.0;
+}
+
+- (void)updateStateWithExpanded:(BOOL)expanded {
+    if (expanded) {
+        self.titleLabel.text = @"Đang mở mô tả đầy đủ";
+        self.subtitleLabel.text = @"Nhấn để thu gọn";
+        self.chevronView.image = [UIImage systemImageNamed:@"chevron.up.circle.fill"];
+    } else {
+        self.titleLabel.text = @"Xem đầy đủ mô tả clip";
+        self.subtitleLabel.text = @"Nhấn để xổ toàn bộ thông tin miêu tả";
+        self.chevronView.image = [UIImage systemImageNamed:@"chevron.down.circle.fill"];
+    }
+}
+
+- (void)handleTouchUpInside {
+    if (self.onTap) self.onTap();
 }
 
 @end
+
+#pragma mark - Khung xổ toàn bộ nội dung mô tả
+
+@interface ViSubDescDropdownView : UIView
+@property (nonatomic, strong) UIButton *copyBtn;
+@property (nonatomic, strong) UIButton *collapseBtn;
+@property (nonatomic, strong) UITextView *textView;
+@property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
+@property (nonatomic, copy) NSString *rawDescription;
+@property (nonatomic, copy) void (^onCollapse)(void);
+- (void)populateWithClipInfo:(NSDictionary<NSString *, NSString *> *)info;
+@end
+
+@implementation ViSubDescDropdownView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.backgroundColor = ViSubDescDropdownBackgroundColor();
+        self.clipsToBounds = YES;
+        self.userInteractionEnabled = YES;
+
+        UIView *topBar = [[UIView alloc] init];
+        topBar.translatesAutoresizingMaskIntoConstraints = NO;
+        topBar.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+            return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
+                ? [UIColor colorWithRed:0.11 green:0.13 blue:0.15 alpha:1.0]
+                : [UIColor secondarySystemBackgroundColor];
+        }];
+
+        UILabel *headerTitle = [[UILabel alloc] init];
+        headerTitle.translatesAutoresizingMaskIntoConstraints = NO;
+        headerTitle.text = @"Mô tả đầy đủ";
+        headerTitle.font = [UIFont boldSystemFontOfSize:15.5];
+        headerTitle.textColor = [UIColor labelColor];
+
+        _copyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _copyBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [_copyBtn setTitle:@" Sao chép" forState:UIControlStateNormal];
+        [_copyBtn setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
+        _copyBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        _copyBtn.tintColor = ViSubDescAccentColor();
+        _copyBtn.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.14];
+        _copyBtn.layer.cornerRadius = 8.0;
+        _copyBtn.contentEdgeInsets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
+        [_copyBtn addTarget:self action:@selector(handleCopy) forControlEvents:UIControlEventTouchUpInside];
+
+        _collapseBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        _collapseBtn.translatesAutoresizingMaskIntoConstraints = NO;
+        [_collapseBtn setTitle:@" Thu gọn" forState:UIControlStateNormal];
+        [_collapseBtn setImage:[UIImage systemImageNamed:@"chevron.up"] forState:UIControlStateNormal];
+        _collapseBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+        _collapseBtn.tintColor = [UIColor labelColor];
+        _collapseBtn.backgroundColor = [UIColor tertiarySystemFillColor];
+        _collapseBtn.layer.cornerRadius = 8.0;
+        _collapseBtn.contentEdgeInsets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
+        [_collapseBtn addTarget:self action:@selector(handleCollapse) forControlEvents:UIControlEventTouchUpInside];
+
+        UIView *divider = [[UIView alloc] init];
+        divider.translatesAutoresizingMaskIntoConstraints = NO;
+        divider.backgroundColor = [UIColor separatorColor];
+
+        _textView = [[UITextView alloc] init];
+        _textView.translatesAutoresizingMaskIntoConstraints = NO;
+        _textView.backgroundColor = [UIColor clearColor];
+        _textView.editable = NO;
+        _textView.selectable = YES;
+        _textView.alwaysBounceVertical = YES;
+        _textView.dataDetectorTypes = UIDataDetectorTypeLink;
+        _textView.linkTextAttributes = @{
+            NSForegroundColorAttributeName: ViSubDescAccentColor(),
+            NSUnderlineStyleAttributeName: @(NSUnderlineStyleNone),
+        };
+        _textView.textContainerInset = UIEdgeInsetsMake(14.0, 16.0, 42.0, 16.0);
+
+        [topBar addSubview:headerTitle];
+        [topBar addSubview:_copyBtn];
+        [topBar addSubview:_collapseBtn];
+        [topBar addSubview:divider];
+
+        [self addSubview:topBar];
+        [self addSubview:_textView];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [topBar.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [topBar.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [topBar.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [topBar.heightAnchor constraintEqualToConstant:52.0],
+
+            [headerTitle.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor constant:16.0],
+            [headerTitle.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+
+            [_collapseBtn.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor constant:-12.0],
+            [_collapseBtn.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+
+            [_copyBtn.trailingAnchor constraintEqualToAnchor:_collapseBtn.leadingAnchor constant:-8.0],
+            [_copyBtn.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+
+            [headerTitle.trailingAnchor constraintLessThanOrEqualToAnchor:_copyBtn.leadingAnchor constant:-8.0],
+
+            [divider.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor],
+            [divider.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor],
+            [divider.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor],
+            [divider.heightAnchor constraintEqualToConstant:(1.0 / [UIScreen mainScreen].scale)],
+
+            [_textView.topAnchor constraintEqualToAnchor:topBar.bottomAnchor],
+            [_textView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [_textView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [_textView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        ]];
+    }
+    return self;
+}
+
+- (void)populateWithClipInfo:(NSDictionary<NSString *, NSString *> *)info {
+    NSString *title = info[@"title"] ?: @"";
+    NSString *author = info[@"author"] ?: @"";
+    NSString *views = info[@"views"] ?: @"";
+    NSString *desc = info[@"description"] ?: @"";
+    self.rawDescription = desc;
+
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] init];
+
+    if (title.length) {
+        NSMutableParagraphStyle *titleStyle = [[NSMutableParagraphStyle alloc] init];
+        titleStyle.lineSpacing = 3.0;
+        titleStyle.paragraphSpacing = 6.0;
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:[title stringByAppendingString:@"\n"]
+                                                                     attributes:@{
+            NSFontAttributeName: [UIFont boldSystemFontOfSize:17.0],
+            NSForegroundColorAttributeName: [UIColor labelColor],
+            NSParagraphStyleAttributeName: titleStyle,
+        }]];
+    }
+
+    NSMutableArray<NSString *> *metaParts = [NSMutableArray array];
+    if (author.length) [metaParts addObject:author];
+    if (views.length) [metaParts addObject:views];
+    if (metaParts.count) {
+        NSMutableParagraphStyle *metaStyle = [[NSMutableParagraphStyle alloc] init];
+        metaStyle.paragraphSpacing = 14.0;
+        NSString *metaLine = [[metaParts componentsJoinedByString:@"  •  "] stringByAppendingString:@"\n"];
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:metaLine
+                                                                     attributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold],
+            NSForegroundColorAttributeName: [UIColor secondaryLabelColor],
+            NSParagraphStyleAttributeName: metaStyle,
+        }]];
+    }
+
+    NSMutableParagraphStyle *bodyStyle = [[NSMutableParagraphStyle alloc] init];
+    bodyStyle.lineSpacing = 4.5;
+    NSString *bodyText = desc.length ? desc : @"(Clip này không có nội dung miêu tả)";
+    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:bodyText
+                                                                 attributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:15.0],
+        NSForegroundColorAttributeName: desc.length ? [UIColor labelColor] : [UIColor secondaryLabelColor],
+        NSParagraphStyleAttributeName: bodyStyle,
+    }]];
+
+    self.textView.attributedText = attr;
+    self.textView.contentOffset = CGPointZero;
+}
+
+- (void)handleCopy {
+    if (!self.rawDescription.length) return;
+    [UIPasteboard generalPasteboard].string = self.rawDescription;
+    [self.copyBtn setTitle:@" Đã chép" forState:UIControlStateNormal];
+    [self.copyBtn setImage:[UIImage systemImageNamed:@"checkmark"] forState:UIControlStateNormal];
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        [s.copyBtn setTitle:@" Sao chép" forState:UIControlStateNormal];
+        [s.copyBtn setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
+    });
+}
+
+- (void)handleCollapse {
+    if (self.onCollapse) self.onCollapse();
+}
+
+@end
+
+#pragma mark - Quét & Tìm đúng ô vuông khoanh đỏ trong panel Nội dung mô tả
+
+static NSString *ViSubDescExtractNodeText(UIView *view) {
+    if (!view || view.hidden || view.alpha < 0.01) return @"";
+    if (view.tag == kViSubDescButtonTag || view.tag == kViSubDescDropdownTag) return @"";
+
+    NSMutableString *buf = [NSMutableString string];
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *t = ((UILabel *)view).text;
+        if (t.length) [buf appendString:t];
+    } else if ([view isKindOfClass:[UITextView class]]) {
+        NSString *t = ((UITextView *)view).text;
+        if (t.length) [buf appendString:t];
+    }
+
+    if (buf.length == 0 && view.accessibilityLabel.length) {
+        [buf appendString:view.accessibilityLabel];
+    }
+
+    if (buf.length == 0) {
+        id node = ViSubDescSafeValue(view, @"keepalive_node");
+        if (node) {
+            id attr = ViSubDescSafeValue(node, @"attributedText");
+            if (!attr) {
+                id curNode = ViSubDescSafeValue(node, @"currentTextNode");
+                attr = ViSubDescSafeValue(curNode, @"attributedText");
+            }
+            if ([attr isKindOfClass:[NSAttributedString class]]) {
+                NSString *s = ((NSAttributedString *)attr).string;
+                if (s.length) [buf appendString:s];
+            }
+        }
+    }
+    return buf;
+}
+
+static NSString *ViSubDescCollectSubtreeText(UIView *root, NSInteger depth) {
+    if (!root || root.hidden || root.alpha < 0.01 || depth > 14) return @"";
+    if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return @"";
+
+    NSMutableString *out = [NSMutableString string];
+    NSString *selfText = ViSubDescExtractNodeText(root);
+    if (selfText.length) {
+        [out appendFormat:@"%@ ", selfText];
+    }
+    for (UIView *sub in [root.subviews copy]) {
+        NSString *subText = ViSubDescCollectSubtreeText(sub, depth + 1);
+        if (subText.length) {
+            [out appendString:subText];
+        }
+    }
+    return out;
+}
+
+static BOOL ViSubDescContainsForbiddenMarkers(UIView *view) {
+    NSString *norm = ViSubDescNormalizeText(ViSubDescCollectSubtreeText(view, 0));
+    if (!norm.length) return NO;
+    NSArray<NSString *> *markers = @[
+        @"lượt thích",
+        @"lượt xem",
+        @"đặt câu hỏi",
+        @"tóm tắt video này",
+        @"đề xuất nội dung có liên quan",
+        @"ask about this video",
+        @"summarize this video",
+    ];
+    for (NSString *m in markers) {
+        if ([norm containsString:m]) return YES;
+    }
+    return NO;
+}
+
+static BOOL ViSubDescMatchesTargetText(NSString *normText,
+                                       NSString *descPrefix1,
+                                       NSString *descPrefix2) {
+    if (!normText.length) return NO;
+    if (descPrefix1.length >= 12 && [normText containsString:descPrefix1]) return YES;
+    if (descPrefix2.length >= 12 && [normText containsString:descPrefix2]) return YES;
+    if ([normText containsString:@"sản phẩm do"] ||
+        [normText containsString:@"kiếm phí hoa hồng"] ||
+        [normText containsString:@"creator earns commission"]) {
+        return YES;
+    }
+    if (normText.length >= 20 &&
+        ([normText containsString:@"...thêm"] ||
+         [normText containsString:@"…thêm"] ||
+         [normText containsString:@"...more"] ||
+         [normText containsString:@"…more"])) {
+        return YES;
+    }
+    return NO;
+}
+
+static void ViSubDescCollectMatchingViews(UIView *root,
+                                          UIView *headerView,
+                                          NSString *descPrefix1,
+                                          NSString *descPrefix2,
+                                          NSMutableArray<UIView *> *results,
+                                          NSInteger depth) {
+    if (!root || root == headerView || root.hidden || root.alpha < 0.01 || depth > 16) return;
+    if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
+
+    NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
+    if (ViSubDescMatchesTargetText(norm, descPrefix1, descPrefix2)) {
+        [results addObject:root];
+    }
+    for (UIView *sub in [root.subviews copy]) {
+        ViSubDescCollectMatchingViews(sub, headerView, descPrefix1, descPrefix2, results, depth + 1);
+    }
+}
+
+static BOOL ViSubDescHasVisibleBackground(UIView *v) {
+    if (!v || !v.backgroundColor) return NO;
+    CGFloat alpha = 0.0;
+    if ([v.backgroundColor getRed:NULL green:NULL blue:NULL alpha:&alpha]) {
+        return alpha > 0.08;
+    }
+    return NO;
+}
+
+static UIView *ViSubDescFindBestCardContainer(UIView *leaf, YTEngagementPanelView *panel) {
+    CGFloat panelW = panel.bounds.size.width;
+    CGFloat panelH = panel.bounds.size.height;
+    if (panelW < 100.0 || panelH < 100.0) return nil;
+
+    UIView *bestRounded = nil;
+    UIView *bestSized = nil;
+
+    UIView *cur = leaf;
+    while (cur && cur != panel) {
+        if ([cur isKindOfClass:[UIScrollView class]]) break;
+        if (cur == panel.headerView) return nil;
+
+        CGFloat w = cur.bounds.size.width;
+        CGFloat h = cur.bounds.size.height;
+        if (h > panelH * 0.80) break;
+
+        if (ViSubDescContainsForbiddenMarkers(cur)) {
+            break;
+        }
+
+        if (w >= panelW * 0.65 && h >= 48.0) {
+            bestSized = cur;
+            if (cur.layer.cornerRadius >= 4.0 || ViSubDescHasVisibleBackground(cur)) {
+                bestRounded = cur;
+            }
+        }
+        cur = cur.superview;
+    }
+
+    return bestRounded ?: bestSized;
+}
+
+static UIView *ViSubDescLocateTargetCard(YTEngagementPanelView *panel,
+                                         NSDictionary<NSString *, NSString *> *clipInfo) {
+    NSString *normDesc = ViSubDescNormalizeText(clipInfo[@"description"] ?: @"");
+    NSString *prefix1 = (normDesc.length >= 28) ? [normDesc substringToIndex:28] : normDesc;
+
+    NSString *rawDesc = clipInfo[@"description"] ?: @"";
+    NSArray<NSString *> *lines = [rawDesc componentsSeparatedByString:@"\n"];
+    NSString *prefix2 = @"";
+    for (NSString *line in lines) {
+        NSString *nl = ViSubDescNormalizeText(line);
+        if (nl.length >= 16 && ![nl isEqualToString:prefix1]) {
+            prefix2 = (nl.length >= 28) ? [nl substringToIndex:28] : nl;
+            break;
+        }
+    }
+
+    NSMutableArray<UIView *> *leaves = [NSMutableArray array];
+    ViSubDescCollectMatchingViews(panel, panel.headerView, prefix1, prefix2, leaves, 0);
+
+    UIView *chosen = nil;
+    CGFloat bestArea = 0.0;
+
+    for (UIView *leaf in leaves) {
+        UIView *card = ViSubDescFindBestCardContainer(leaf, panel);
+        if (!card) continue;
+        CGFloat area = card.bounds.size.width * card.bounds.size.height;
+        if (!chosen || area > bestArea) {
+            chosen = card;
+            bestArea = area;
+        }
+    }
+    return chosen;
+}
+
+static void ViSubDescCleanupStaleButtons(UIView *root, UIView *activeCard) {
+    if (!root) return;
+    for (UIView *sub in [root.subviews copy]) {
+        if (sub.tag == kViSubDescButtonTag) {
+            if (root != activeCard) {
+                [sub removeFromSuperview];
+            }
+            continue;
+        }
+        if (sub.tag == kViSubDescDropdownTag) continue;
+        ViSubDescCleanupStaleButtons(sub, activeCard);
+    }
+}
 #pragma mark - Clip Audio Volume Hooks (0% - 100% khi bật ViSub dubbing)
 
 %hook AVSampleBufferAudioRenderer
@@ -2468,6 +2856,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 %end
 
+// Khôi phục phần tên tác giả + tiêu đề Shorts ngay từ khung hình đầu tiên
 static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     if (!header || !header.window || !header.superview || header.bounds.size.height <= 0) return;
 
@@ -2522,6 +2911,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 %end
 
+// Chặn thông báo "Rất tiếc vì YouTube đã thoát đột ngột vào lần trước" sau khi crash
 %hook YTHUDMessageView
 
 - (id)initWithMessage:(id)message dismissHandler:(id)handler {
@@ -2606,6 +2996,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     dispatch_async(dispatch_get_main_queue(), ^{
         ViSubManager *mgr = [ViSubManager shared];
         if (mgr.activePlayerVC == self) {
+            // Không tự bật lồng tiếng khi bấm Play; chỉ cập nhật trạng thái không còn tạm dừng
             mgr.isVideoPaused = NO;
         }
     });
@@ -2632,6 +3023,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 - (void)didPressPlay:(id)arg1 {
     %orig;
     dispatch_async(dispatch_get_main_queue(), ^{
+        // Vô hiệu hóa tính năng tự bật lồng tiếng khi bấm vào nút Play
         [ViSubManager shared].isVideoPaused = NO;
     });
 }
@@ -2660,6 +3052,235 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [[ViSubManager shared] handleLiveCaptionView:cv];
     });
+}
+
+%end
+
+#pragma mark - Hook YTEngagementPanelView (Nút bấm & Khung xổ mô tả đầy đủ)
+
+%hook YTEngagementPanelView
+
+- (void)didMoveToWindow {
+    %orig;
+    if (![self visub_desc_isDescriptionPanel]) return;
+
+    if (self.window) {
+        [self visub_desc_startScanTimer];
+        [self visub_desc_scheduleScan];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf visub_desc_scanAndReplaceCard];
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf visub_desc_scanAndReplaceCard];
+        });
+    } else {
+        [self visub_desc_stopScanTimer];
+        [self visub_desc_hideDropdownAnimated:NO];
+    }
+}
+
+- (void)layoutSubviews {
+    %orig;
+    if (![self visub_desc_isDescriptionPanel]) return;
+
+    [self visub_desc_scheduleScan];
+
+    // Cập nhật chiều cao khung dropdown nếu xoay màn hình hoặc kéo panel
+    ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
+    BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
+    if (dropdown && isOpen && dropdown.heightConstraint) {
+        UIView *hdr = self.headerView;
+        CGFloat topY = (hdr && [hdr isDescendantOfView:self]) ? CGRectGetMaxY(hdr.frame) : 56.0;
+        CGFloat targetH = MAX(180.0, self.bounds.size.height - topY);
+        dropdown.heightConstraint.constant = targetH;
+    }
+}
+
+%new
+- (BOOL)visub_desc_isDescriptionPanel {
+    NSString *pid = ViSubDescSafeString(self.panelIdentifier, @"identifierString");
+    if (!pid.length) return NO;
+    NSString *low = [pid lowercaseString];
+    if ([low isEqualToString:@"video-description-ep-identifier"]) return YES;
+    if ([low containsString:@"description"] && ![low containsString:@"comment"] && ![low containsString:@"transcript"]) {
+        return YES;
+    }
+    return NO;
+}
+
+%new
+- (void)visub_desc_startScanTimer {
+    [self visub_desc_stopScanTimer];
+    __weak typeof(self) weakSelf = self;
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.45 repeats:YES block:^(NSTimer * _Nonnull t) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.window || ![s visub_desc_isDescriptionPanel]) {
+            [t invalidate];
+            return;
+        }
+        [s visub_desc_scanAndReplaceCard];
+    }];
+    objc_setAssociatedObject(self, kViSubDescScanTimerKey, timer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+%new
+- (void)visub_desc_stopScanTimer {
+    NSTimer *timer = objc_getAssociatedObject(self, kViSubDescScanTimerKey);
+    if (timer) {
+        [timer invalidate];
+        objc_setAssociatedObject(self, kViSubDescScanTimerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+%new
+- (void)visub_desc_scheduleScan {
+    if ([objc_getAssociatedObject(self, kViSubDescScanPendingKey) boolValue]) return;
+    objc_setAssociatedObject(self, kViSubDescScanPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        objc_setAssociatedObject(s, kViSubDescScanPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [s visub_desc_scanAndReplaceCard];
+    });
+}
+
+%new
+- (void)visub_desc_scanAndReplaceCard {
+    if (!self.window || ![self visub_desc_isDescriptionPanel]) return;
+
+    NSDictionary<NSString *, NSString *> *info = ViSubDescFetchClipInfo(self);
+    NSString *vid = info[@"videoID"] ?: @"";
+    NSString *prevVid = objc_getAssociatedObject(self, kViSubDescLastVideoIDKey);
+    if (prevVid.length && vid.length && ![prevVid isEqualToString:vid]) {
+        [self visub_desc_hideDropdownAnimated:NO];
+    }
+    if (vid.length) {
+        objc_setAssociatedObject(self, kViSubDescLastVideoIDKey, vid, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+
+    UIView *targetCard = ViSubDescLocateTargetCard(self, info);
+    if (!targetCard) return;
+
+    ViSubDescCleanupStaleButtons(self, targetCard);
+    targetCard.userInteractionEnabled = YES;
+
+    BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
+    ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[targetCard viewWithTag:kViSubDescButtonTag];
+
+    if (!btn) {
+        btn = [[ViSubDescButtonCard alloc] initWithFrame:CGRectZero];
+        btn.tag = kViSubDescButtonTag;
+        __weak typeof(self) weakSelf = self;
+        btn.onTap = ^{
+            [weakSelf visub_desc_toggleDropdown];
+        };
+        [targetCard addSubview:btn];
+        [NSLayoutConstraint activateConstraints:@[
+            [btn.topAnchor constraintEqualToAnchor:targetCard.topAnchor],
+            [btn.bottomAnchor constraintEqualToAnchor:targetCard.bottomAnchor],
+            [btn.leadingAnchor constraintEqualToAnchor:targetCard.leadingAnchor],
+            [btn.trailingAnchor constraintEqualToAnchor:targetCard.trailingAnchor],
+        ]];
+    } else if (targetCard.subviews.lastObject != btn) {
+        [targetCard bringSubviewToFront:btn];
+    }
+
+    [btn applyCornerRadius:targetCard.layer.cornerRadius];
+    [btn updateStateWithExpanded:isOpen];
+}
+
+%new
+- (void)visub_desc_toggleDropdown {
+    BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
+    if (isOpen) {
+        [self visub_desc_hideDropdownAnimated:YES];
+    } else {
+        [self visub_desc_showDropdown];
+    }
+}
+
+%new
+- (void)visub_desc_showDropdown {
+    NSDictionary<NSString *, NSString *> *info = ViSubDescFetchClipInfo(self);
+    UIView *hdr = self.headerView;
+    BOOL hasValidHeader = (hdr && [hdr isDescendantOfView:self]);
+    CGFloat topY = hasValidHeader ? CGRectGetMaxY(hdr.frame) : 56.0;
+    CGFloat targetH = MAX(180.0, self.bounds.size.height - topY);
+
+    ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
+    if (!dropdown) {
+        dropdown = [[ViSubDescDropdownView alloc] initWithFrame:CGRectZero];
+        dropdown.tag = kViSubDescDropdownTag;
+        __weak typeof(self) weakSelf = self;
+        dropdown.onCollapse = ^{
+            [weakSelf visub_desc_hideDropdownAnimated:YES];
+        };
+        [self addSubview:dropdown];
+
+        NSLayoutAnchor *topAnchor = hasValidHeader ? hdr.bottomAnchor : self.topAnchor;
+        CGFloat topConstant = hasValidHeader ? 0.0 : 56.0;
+
+        dropdown.heightConstraint = [dropdown.heightAnchor constraintEqualToConstant:0.0];
+        [NSLayoutConstraint activateConstraints:@[
+            [dropdown.topAnchor constraintEqualToAnchor:topAnchor constant:topConstant],
+            [dropdown.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [dropdown.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            dropdown.heightConstraint,
+        ]];
+        [self layoutIfNeeded];
+    }
+
+    [dropdown populateWithClipInfo:info];
+    [self bringSubviewToFront:dropdown];
+    objc_setAssociatedObject(self, kViSubDescDropdownOpenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[self viewWithTag:kViSubDescButtonTag];
+    [btn updateStateWithExpanded:YES];
+
+    dropdown.alpha = 0.6;
+    [UIView animateWithDuration:0.28
+                          delay:0.0
+         usingSpringWithDamping:0.90
+          initialSpringVelocity:0.3
+                        options:UIViewAnimationOptionCurveEaseOut
+                     animations:^{
+        dropdown.heightConstraint.constant = targetH;
+        dropdown.alpha = 1.0;
+        [self layoutIfNeeded];
+    } completion:nil];
+}
+
+%new
+- (void)visub_desc_hideDropdownAnimated:(BOOL)animated {
+    objc_setAssociatedObject(self, kViSubDescDropdownOpenKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[self viewWithTag:kViSubDescButtonTag];
+    [btn updateStateWithExpanded:NO];
+
+    ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
+    if (!dropdown) return;
+
+    if (!animated) {
+        [dropdown removeFromSuperview];
+        return;
+    }
+
+    [UIView animateWithDuration:0.22
+                          delay:0.0
+                        options:UIViewAnimationOptionCurveEaseIn
+                     animations:^{
+        dropdown.heightConstraint.constant = 0.0;
+        dropdown.alpha = 0.0;
+        [self layoutIfNeeded];
+    } completion:^(BOOL finished) {
+        (void)finished;
+        BOOL stillOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
+        if (!stillOpen) {
+            [dropdown removeFromSuperview];
+        }
+    }];
 }
 
 %end
@@ -2763,61 +3384,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     }];
     [items addObject:fontItem];
 
-    [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt", @"Tự động đọc phụ đề Tiếng Việt bằng giọng Google TTS hoặc Linh (Nâng cao) của iOS", kPrefDubEnabled)];
-
-    YTSettingsSectionItem *voiceItem = [ItemClass itemWithTitle:@"Giọng đọc lồng tiếng"
-                                               titleDescription:@"Chuyển nhanh giữa Google TTS và Linh (Nâng cao). Cũng có thể nhấn giữ nút 🔊 trên video (popup 5 giây)."
-                                        accessibilityIdentifier:@"ViSubSettingsItem"
-                                                detailTextBlock:^NSString *{
-        return (ViSubCurrentVoiceMode() == ViSubVoiceModeLinh) ? @"Linh (Nâng cao)" : @"Google TTS";
-    }
-                                                    selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger idx) {
-        (void)cell;
-        (void)idx;
-        BOOL linhReady = ViSubIsLinhEnhancedAvailable();
-        NSString *linhTitle = linhReady ? @"Linh (Nâng cao - iOS 16)" : @"Linh (Nâng cao - Chưa tải)";
-        NSString *linhDesc = linhReady
-            ? @"Chỉ sử dụng bản Linh (Nâng cao) 133,5 MB, không dùng bản thường 1,8 MB."
-            : @"Chưa tìm thấy bản Linh (Nâng cao). Vào Cài đặt → Trợ năng → Nội dung được đọc → Giọng nói → Tiếng Việt → Linh để tải.";
-
-        YTSettingsSectionItem *googleRow = [ItemClass checkmarkItemWithTitle:@"Google TTS (Tích hợp sẵn)"
-                                                            titleDescription:@"Giọng đọc trực tuyến mặc định của Google."
-                                                                 selectBlock:^BOOL(YTSettingsCell *c, NSUInteger rIdx) {
-            (void)c;
-            (void)rIdx;
-            [[ViSubManager shared] selectVoiceMode:ViSubVoiceModeGoogle];
-            [settingsVC reloadData];
-            return YES;
-        }];
-
-        YTSettingsSectionItem *linhRow = [ItemClass checkmarkItemWithTitle:linhTitle
-                                                          titleDescription:linhDesc
-                                                               selectBlock:^BOOL(YTSettingsCell *c, NSUInteger rIdx) {
-            (void)c;
-            (void)rIdx;
-            if (!ViSubIsLinhEnhancedAvailable()) {
-                UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Chưa có giọng Linh (Nâng cao)"
-                                                                               message:@"ViSub chỉ lấy bản Linh (Nâng cao), không dùng bản thường 1,8 MB. Vui lòng tải bản Nâng cao trong Cài đặt iOS rồi chọn lại."
-                                                                        preferredStyle:UIAlertControllerStyleAlert];
-                [alert addAction:[UIAlertAction actionWithTitle:@"Đã hiểu" style:UIAlertActionStyleDefault handler:nil]];
-                [settingsVC presentViewController:alert animated:YES completion:nil];
-                return NO;
-            }
-            [[ViSubManager shared] selectVoiceMode:ViSubVoiceModeLinh];
-            [settingsVC reloadData];
-            return YES;
-        }];
-
-        NSUInteger selected = (ViSubCurrentVoiceMode() == ViSubVoiceModeLinh && linhReady) ? 1 : 0;
-        UIViewController *picker = [[PickerClass alloc] initWithNavTitle:@"Chọn giọng đọc"
-                                                      pickerSectionTitle:nil
-                                                                    rows:@[googleRow, linhRow]
-                                                       selectedItemIndex:selected
-                                                         parentResponder:[self parentResponder]];
-        [settingsVC pushViewController:picker];
-        return YES;
-    }];
-    [items addObject:voiceItem];
+    [items addObject:makeSwitch(@"Lồng tiếng Tiếng Việt (Giọng Google)", @"Tự động đọc phụ đề Tiếng Việt bằng giọng Google tích hợp, tự khớp tốc độ nhân vật", kPrefDubEnabled)];
 
     YTSettingsSectionItem *origVolItem = [ItemClass itemWithTitle:@"Âm lượng tiếng gốc khi lồng tiếng"
                                                  titleDescription:@"Kéo thanh trượt từ 0% đến 100% (hoặc nhấn giữ nút 🔊 trên video để chỉnh nhanh)"
