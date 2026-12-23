@@ -10,13 +10,15 @@ static const void *kViSubIsWatchKey = &kViSubIsWatchKey;
 static const void *kViSubRegisteredAudioKey = &kViSubRegisteredAudioKey;
 static const void *kViSubOrigVolumeKey = &kViSubOrigVolumeKey;
 
-// Hằng số cho tính năng nút bấm xổ mô tả đầy đủ
+// Hằng số cho tính năng nút bấm xổ mô tả đầy đủ (tự đổi màu theo từng clip)
 static const NSInteger kViSubDescButtonTag = 87429;
 static const NSInteger kViSubDescDropdownTag = 87430;
 static const void *kViSubDescScanPendingKey = &kViSubDescScanPendingKey;
 static const void *kViSubDescScanTimerKey = &kViSubDescScanTimerKey;
 static const void *kViSubDescDropdownOpenKey = &kViSubDescDropdownOpenKey;
 static const void *kViSubDescLastVideoIDKey = &kViSubDescLastVideoIDKey;
+static const void *kViSubDescCurrentPaletteKey = &kViSubDescCurrentPaletteKey;
+static const void *kViSubDescSampledColorKey = &kViSubDescSampledColorKey;
 
 static volatile float gViSubClipVolumeScale = 1.0f;
 static __thread BOOL gViSubInternalVolumeSet = NO;
@@ -2087,47 +2089,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 }
 
 @end
-#pragma mark - Description Box Button & Full Dropdown (Màu nâu ấm, đè trọn ô màu nâu)
-
-static UIColor *ViSubDescCardBackgroundColor(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.18 green:0.12 blue:0.09 alpha:1.0];
-        }
-        return [UIColor colorWithRed:0.94 green:0.90 blue:0.86 alpha:1.0];
-    }];
-}
-
-static UIColor *ViSubDescCardHighlightColor(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.25 green:0.17 blue:0.12 alpha:1.0];
-        }
-        return [UIColor colorWithRed:0.88 green:0.82 blue:0.76 alpha:1.0];
-    }];
-}
-
-static UIColor *ViSubDescCardBorderColor(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:1.0 green:0.88 blue:0.78 alpha:0.14];
-        }
-        return [UIColor colorWithRed:0.35 green:0.22 blue:0.12 alpha:0.12];
-    }];
-}
-
-static UIColor *ViSubDescDropdownBackgroundColor(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.09 green:0.07 blue:0.06 alpha:1.0];
-        }
-        return [UIColor systemBackgroundColor];
-    }];
-}
-
-static UIColor *ViSubDescAccentColor(void) {
-    return [UIColor colorWithRed:0.88 green:0.69 blue:0.51 alpha:1.0];
-}
+#pragma mark - Description Box Button & Full Dropdown (Tự đổi màu theo từng clip)
 
 static id ViSubDescSafeValue(id obj, NSString *selectorName) {
     if (!obj || !selectorName.length) return nil;
@@ -2164,6 +2126,51 @@ static NSString *ViSubDescFormatViews(NSString *rawCount) {
         }
     }
     return rawCount;
+}
+
+static NSString *ViSubDescNormalizeText(NSString *input) {
+    if (!input.length) return @"";
+    NSString *s = [[input lowercaseString] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+    s = [s stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
+    while ([s containsString:@"  "]) {
+        s = [s stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    }
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+static NSString *ViSubDescExtractNodeText(UIView *view) {
+    if (!view || view.hidden || view.alpha < 0.01) return @"";
+    if (view.tag == kViSubDescButtonTag || view.tag == kViSubDescDropdownTag) return @"";
+
+    NSMutableString *buf = [NSMutableString string];
+    if ([view isKindOfClass:[UILabel class]]) {
+        NSString *t = ((UILabel *)view).text;
+        if (t.length) [buf appendString:t];
+    } else if ([view isKindOfClass:[UITextView class]]) {
+        NSString *t = ((UITextView *)view).text;
+        if (t.length) [buf appendString:t];
+    }
+
+    if (buf.length == 0 && view.accessibilityLabel.length) {
+        [buf appendString:view.accessibilityLabel];
+    }
+
+    if (buf.length == 0) {
+        id node = ViSubDescSafeValue(view, @"keepalive_node");
+        if (node) {
+            id attr = ViSubDescSafeValue(node, @"attributedText");
+            if (!attr) {
+                id curNode = ViSubDescSafeValue(node, @"currentTextNode");
+                attr = ViSubDescSafeValue(curNode, @"attributedText");
+            }
+            if ([attr isKindOfClass:[NSAttributedString class]]) {
+                NSString *s = ((NSAttributedString *)attr).string;
+                if (s.length) [buf appendString:s];
+            }
+        }
+    }
+    return buf;
 }
 
 static YTPlayerViewController *ViSubDescResolvePlayerVC(YTEngagementPanelView *panel) {
@@ -2207,24 +2214,299 @@ static NSDictionary<NSString *, NSString *> *ViSubDescFetchClipInfo(YTEngagement
     };
 }
 
-static NSString *ViSubDescNormalizeText(NSString *input) {
-    if (!input.length) return @"";
-    NSString *s = [[input lowercaseString] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
-    s = [s stringByReplacingOccurrencesOfString:@"\t" withString:@" "];
-    while ([s containsString:@"  "]) {
-        s = [s stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+#pragma mark - Tự động lấy màu theo từng clip (Ambient Color Engine)
+
+static BOOL ViSubDescGetHSBA(UIColor *color, CGFloat *h, CGFloat *s, CGFloat *b, CGFloat *a) {
+    if (!color) return NO;
+    if ([color getHue:h saturation:s brightness:b alpha:a]) {
+        return YES;
     }
-    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    CGFloat w = 0.0, alpha = 0.0;
+    if ([color getWhite:&w alpha:&alpha]) {
+        if (h) *h = 0.0;
+        if (s) *s = 0.0;
+        if (b) *b = w;
+        if (a) *a = alpha;
+        return YES;
+    }
+    return NO;
 }
 
-#pragma mark - Nút bấm màu nâu (UIView + UITapGestureRecognizer ưu tiên)
+static BOOL ViSubDescGetRGBA(UIColor *color, CGFloat *r, CGFloat *g, CGFloat *b, CGFloat *a) {
+    if (!color) return NO;
+    if ([color getRed:r green:g blue:b alpha:a]) {
+        return YES;
+    }
+    CGFloat w = 0.0, alpha = 0.0;
+    if ([color getWhite:&w alpha:&alpha]) {
+        if (r) *r = w;
+        if (g) *g = w;
+        if (b) *b = w;
+        if (a) *a = alpha;
+        return YES;
+    }
+    return NO;
+}
+
+static CGFloat ViSubDescColorDistance(UIColor *c1, UIColor *c2) {
+    if (!c1 || !c2) return 999.0;
+    CGFloat r1 = 0, g1 = 0, b1 = 0, a1 = 0;
+    CGFloat r2 = 0, g2 = 0, b2 = 0, a2 = 0;
+    if (!ViSubDescGetRGBA(c1, &r1, &g1, &b1, &a1)) return 999.0;
+    if (!ViSubDescGetRGBA(c2, &r2, &g2, &b2, &a2)) return 999.0;
+    return fabs(r1 - r2) + fabs(g1 - g2) + fabs(b1 - b2);
+}
+
+static BOOL ViSubDescIsGoodAmbientColor(UIColor *color, BOOL isDark) {
+    CGFloat h = 0, s = 0, b = 0, a = 0;
+    if (!ViSubDescGetHSBA(color, &h, &s, &b, &a)) return NO;
+    if (a < 0.35) return NO;
+    if (isDark) {
+        return (b >= 0.07 && b <= 0.60);
+    }
+    return (b >= 0.55 && b <= 0.97);
+}
+
+static UIColor *ViSubDescResolvedViewColor(UIView *view) {
+    if (!view) return nil;
+    UIColor *raw = view.backgroundColor;
+    if (!raw && view.layer.backgroundColor) {
+        raw = [UIColor colorWithCGColor:view.layer.backgroundColor];
+    }
+    if (!raw) return nil;
+    return [raw resolvedColorWithTraitCollection:view.traitCollection];
+}
+
+// Đọc màu trực tiếp 1 pixel từ CALayer (dùng khi YouTube vẽ nền vào layer.contents bằng Texture)
+static UIColor *ViSubDescSamplePointColor(UIView *view, CGPoint point) {
+    if (!view || !view.layer || view.bounds.size.width < 16.0 || view.bounds.size.height < 16.0) return nil;
+    CGFloat x = MAX(1.0, MIN(view.bounds.size.width - 2.0, point.x));
+    CGFloat y = MAX(1.0, MIN(view.bounds.size.height - 2.0, point.y));
+
+    unsigned char pixel[4] = {0, 0, 0, 0};
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    if (!cs) return nil;
+
+    CGContextRef ctx = CGBitmapContextCreate(pixel,
+                                             1,
+                                             1,
+                                             8,
+                                             4,
+                                             cs,
+                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+
+    CGContextTranslateCTM(ctx, -x, -y);
+    [view.layer renderInContext:ctx];
+    CGContextRelease(ctx);
+
+    CGFloat a = (CGFloat)pixel[3] / 255.0;
+    if (a < 0.35) return nil;
+    CGFloat r = MIN(1.0, ((CGFloat)pixel[0] / 255.0) / a);
+    CGFloat g = MIN(1.0, ((CGFloat)pixel[1] / 255.0) / a);
+    CGFloat b = MIN(1.0, ((CGFloat)pixel[2] / 255.0) / a);
+    return [UIColor colorWithRed:r green:g blue:b alpha:1.0];
+}
+
+static void ViSubDescConsiderCandidateColor(UIColor *candidate,
+                                            BOOL isDark,
+                                            UIColor **bestColor,
+                                            CGFloat *bestSat) {
+    if (!candidate || !ViSubDescIsGoodAmbientColor(candidate, isDark)) return;
+    CGFloat h = 0, s = 0, b = 0, a = 0;
+    if (!ViSubDescGetHSBA(candidate, &h, &s, &b, &a)) return;
+    if (!(*bestColor) || s > *bestSat + 0.01) {
+        *bestColor = candidate;
+        *bestSat = s;
+    }
+}
+
+static void ViSubDescCollectDirectColorsInSubtree(UIView *root,
+                                                  BOOL isDark,
+                                                  UIColor **bestColor,
+                                                  CGFloat *bestSat,
+                                                  NSInteger depth) {
+    if (!root || root.hidden || root.alpha < 0.05 || depth > 5) return;
+    if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
+
+    UIColor *col = ViSubDescResolvedViewColor(root);
+    ViSubDescConsiderCandidateColor(col, isDark, bestColor, bestSat);
+
+    for (UIView *sub in [root.subviews copy]) {
+        ViSubDescCollectDirectColorsInSubtree(sub, isDark, bestColor, bestSat, depth + 1);
+    }
+}
+
+// Tìm 3 ô thống kê (Lượt thích / Lượt xem / Ngày đăng) để lấy đúng màu ambient của clip mà không bao giờ bị nút che
+static void ViSubDescCollectStatsPills(UIView *root,
+                                       UIView *headerView,
+                                       CGFloat panelW,
+                                       NSMutableArray<UIView *> *pills,
+                                       NSInteger depth) {
+    if (!root || root == headerView || root.hidden || root.alpha < 0.05 || depth > 16) return;
+    if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
+
+    NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
+    BOOL isStatLabel = ([norm containsString:@"lượt thích"] ||
+                        [norm containsString:@"lượt xem"] ||
+                        [norm isEqualToString:@"likes"] ||
+                        [norm isEqualToString:@"views"]);
+    if (isStatLabel) {
+        UIView *cur = root;
+        UIView *bestPill = nil;
+        while (cur && cur != headerView && ![cur isKindOfClass:[UIScrollView class]]) {
+            CGFloat w = cur.bounds.size.width;
+            CGFloat h = cur.bounds.size.height;
+            if (w >= 64.0 && w <= panelW * 0.55 && h >= 32.0 && h <= 120.0) {
+                bestPill = cur;
+                if (cur.layer.cornerRadius >= 4.0) break;
+            } else if (w > panelW * 0.55) {
+                break;
+            }
+            cur = cur.superview;
+        }
+        if (bestPill && ![pills containsObject:bestPill]) {
+            [pills addObject:bestPill];
+        }
+    }
+
+    for (UIView *sub in [root.subviews copy]) {
+        ViSubDescCollectStatsPills(sub, headerView, panelW, pills, depth + 1);
+    }
+}
+
+static UIColor *ViSubDescSampleClipAmbientColor(YTEngagementPanelView *panel,
+                                                UIView *hostView,
+                                                BOOL btnAlreadyAdded) {
+    BOOL isDark = (panel.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    UIColor *bestColor = nil;
+    CGFloat bestSat = -1.0;
+
+    // 1) Ưu tiên màu nền trực tiếp trên hostView (khi nút chưa che hoặc nằm ở lớp con gốc của YouTube)
+    if (hostView) {
+        ViSubDescCollectDirectColorsInSubtree(hostView, isDark, &bestColor, &bestSat, 0);
+        // Nếu có màu nền có sắc độ rõ (>= 0.05) thì dùng ngay siêu nhanh
+        if (bestColor && bestSat >= 0.05) {
+            return bestColor;
+        }
+        // Nếu chưa đặt nút đè lên, thử lấy pixel an toàn tại góc trong của hostView (hỗ trợ Texture layer.contents)
+        if (!btnAlreadyAdded && hostView.bounds.size.width > 60.0 && hostView.bounds.size.height > 40.0) {
+            CGPoint pts[] = {
+                CGPointMake(18.0, 14.0),
+                CGPointMake(hostView.bounds.size.width - 18.0, 14.0),
+                CGPointMake(18.0, hostView.bounds.size.height - 14.0),
+            };
+            for (int i = 0; i < 3; i++) {
+                UIColor *px = ViSubDescSamplePointColor(hostView, pts[i]);
+                ViSubDescConsiderCandidateColor(px, isDark, &bestColor, &bestSat);
+            }
+            if (bestColor && bestSat >= 0.05) {
+                return bestColor;
+            }
+        }
+    }
+
+    // 2) Lấy màu trực tiếp từ 3 ô thống kê (Lượt thích / Lượt xem / Ngày đăng) — luôn hiển thị, cùng màu ambient với clip
+    NSMutableArray<UIView *> *pills = [NSMutableArray array];
+    ViSubDescCollectStatsPills(panel, panel.headerView, panel.bounds.size.width, pills, 0);
+    for (UIView *pill in pills) {
+        ViSubDescCollectDirectColorsInSubtree(pill, isDark, &bestColor, &bestSat, 0);
+        if (bestSat < 0.05) {
+            CGFloat pw = pill.bounds.size.width;
+            CGFloat ph = pill.bounds.size.height;
+            CGPoint pts[] = {
+                CGPointMake(pw * 0.14, ph * 0.22),
+                CGPointMake(pw * 0.86, ph * 0.22),
+                CGPointMake(pw * 0.50, ph * 0.12),
+            };
+            for (int i = 0; i < 3; i++) {
+                UIColor *px = ViSubDescSamplePointColor(pill, pts[i]);
+                ViSubDescConsiderCandidateColor(px, isDark, &bestColor, &bestSat);
+            }
+        }
+    }
+
+    return bestColor;
+}
+
+static NSDictionary<NSString *, UIColor *> *ViSubDescBuildPaletteFromColor(UIColor *baseColor, BOOL isDark) {
+    CGFloat h = 0.0, s = 0.0, b = 0.0, a = 1.0;
+    BOOL valid = ViSubDescGetHSBA(baseColor, &h, &s, &b, &a);
+
+    if (isDark) {
+        if (!valid) {
+            h = 0.0; s = 0.0; b = 0.16;
+        }
+        CGFloat bgS = (s < 0.04) ? 0.0 : MIN(0.62, s * 1.05);
+        CGFloat bgB = MAX(0.14, MIN(0.30, b));
+
+        UIColor *cardBg = [UIColor colorWithHue:h saturation:bgS brightness:bgB alpha:1.0];
+        UIColor *cardHighlight = [UIColor colorWithHue:h saturation:bgS brightness:MIN(0.44, bgB + 0.08) alpha:1.0];
+        UIColor *border = [UIColor colorWithHue:h saturation:bgS * 0.45 brightness:1.0 alpha:0.16];
+        UIColor *accent = (bgS >= 0.06)
+            ? [UIColor colorWithHue:h saturation:MIN(0.62, MAX(0.32, bgS * 0.95)) brightness:0.92 alpha:1.0]
+            : [UIColor colorWithRed:0.24 green:0.65 blue:1.0 alpha:1.0];
+        UIColor *iconBg = [accent colorWithAlphaComponent:0.20];
+        UIColor *topBarBg = [UIColor colorWithHue:h saturation:bgS brightness:MAX(0.11, bgB - 0.02) alpha:1.0];
+        UIColor *dropdownBg = [UIColor colorWithHue:h saturation:bgS * 0.65 brightness:0.08 alpha:1.0];
+
+        return @{
+            @"cardBg": cardBg,
+            @"cardHighlight": cardHighlight,
+            @"border": border,
+            @"accent": accent,
+            @"iconBg": iconBg,
+            @"topBarBg": topBarBg,
+            @"dropdownBg": dropdownBg,
+        };
+    } else {
+        if (!valid) {
+            h = 0.0; s = 0.0; b = 0.93;
+        }
+        CGFloat bgS = (s < 0.04) ? 0.0 : MIN(0.18, s);
+        CGFloat bgB = MAX(0.86, MIN(0.95, b));
+
+        UIColor *cardBg = [UIColor colorWithHue:h saturation:bgS brightness:bgB alpha:1.0];
+        UIColor *cardHighlight = [UIColor colorWithHue:h saturation:bgS brightness:MAX(0.78, bgB - 0.07) alpha:1.0];
+        UIColor *border = [UIColor colorWithHue:h saturation:bgS brightness:0.25 alpha:0.12];
+        UIColor *accent = (bgS >= 0.04)
+            ? [UIColor colorWithHue:h saturation:MIN(0.75, MAX(0.45, s)) brightness:0.62 alpha:1.0]
+            : [UIColor colorWithRed:0.06 green:0.45 blue:0.85 alpha:1.0];
+        UIColor *iconBg = [accent colorWithAlphaComponent:0.16];
+        UIColor *topBarBg = [UIColor colorWithHue:h saturation:bgS * 0.80 brightness:0.93 alpha:1.0];
+        UIColor *dropdownBg = [UIColor systemBackgroundColor];
+
+        return @{
+            @"cardBg": cardBg,
+            @"cardHighlight": cardHighlight,
+            @"border": border,
+            @"accent": accent,
+            @"iconBg": iconBg,
+            @"topBarBg": topBarBg,
+            @"dropdownBg": dropdownBg,
+        };
+    }
+}
+
+static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark) {
+    UIColor *fallbackBase = isDark
+        ? [UIColor colorWithWhite:0.16 alpha:1.0]
+        : [UIColor colorWithWhite:0.93 alpha:1.0];
+    return ViSubDescBuildPaletteFromColor(fallbackBase, isDark);
+}
+
+#pragma mark - Nút bấm tự đổi màu theo từng clip (UIView + UITapGestureRecognizer ưu tiên)
 
 @interface ViSubDescButtonCard : UIView <UIGestureRecognizerDelegate>
+@property (nonatomic, strong) UIView *iconBox;
+@property (nonatomic, strong) UIImageView *iconView;
 @property (nonatomic, strong) UILabel *titleLabel;
 @property (nonatomic, strong) UILabel *subtitleLabel;
 @property (nonatomic, strong) UIImageView *chevronView;
+@property (nonatomic, strong) NSDictionary<NSString *, UIColor *> *palette;
 @property (nonatomic, copy) void (^onTap)(void);
+- (void)applyPalette:(NSDictionary<NSString *, UIColor *> *)palette animated:(BOOL)animated;
 - (void)applyCornerRadius:(CGFloat)radius;
 - (void)updateStateWithExpanded:(BOOL)expanded;
 @end
@@ -2236,27 +2518,23 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
     if (self) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
         self.userInteractionEnabled = YES;
-        self.backgroundColor = ViSubDescCardBackgroundColor();
         self.layer.cornerRadius = 14.0;
         self.layer.borderWidth = 1.0;
-        self.layer.borderColor = ViSubDescCardBorderColor().CGColor;
         self.clipsToBounds = YES;
         self.isAccessibilityElement = YES;
         self.accessibilityTraits = UIAccessibilityTraitButton;
         self.accessibilityLabel = @"Xem đầy đủ mô tả clip";
 
-        UIView *iconBox = [[UIView alloc] init];
-        iconBox.translatesAutoresizingMaskIntoConstraints = NO;
-        iconBox.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.20];
-        iconBox.layer.cornerRadius = 12.0;
-        iconBox.userInteractionEnabled = NO;
+        _iconBox = [[UIView alloc] init];
+        _iconBox.translatesAutoresizingMaskIntoConstraints = NO;
+        _iconBox.layer.cornerRadius = 12.0;
+        _iconBox.userInteractionEnabled = NO;
 
-        UIImageView *iconView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"doc.text.fill"]];
-        iconView.translatesAutoresizingMaskIntoConstraints = NO;
-        iconView.tintColor = ViSubDescAccentColor();
-        iconView.contentMode = UIViewContentModeScaleAspectFit;
-        iconView.userInteractionEnabled = NO;
-        [iconBox addSubview:iconView];
+        _iconView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"doc.text.fill"]];
+        _iconView.translatesAutoresizingMaskIntoConstraints = NO;
+        _iconView.contentMode = UIViewContentModeScaleAspectFit;
+        _iconView.userInteractionEnabled = NO;
+        [_iconBox addSubview:_iconView];
 
         _titleLabel = [[UILabel alloc] init];
         _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2282,26 +2560,25 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
 
         _chevronView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.down.circle.fill"]];
         _chevronView.translatesAutoresizingMaskIntoConstraints = NO;
-        _chevronView.tintColor = ViSubDescAccentColor();
         _chevronView.contentMode = UIViewContentModeScaleAspectFit;
         _chevronView.userInteractionEnabled = NO;
 
-        [self addSubview:iconBox];
+        [self addSubview:_iconBox];
         [self addSubview:textStack];
         [self addSubview:_chevronView];
 
         [NSLayoutConstraint activateConstraints:@[
-            [iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0],
-            [iconBox.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [iconBox.widthAnchor constraintEqualToConstant:46.0],
-            [iconBox.heightAnchor constraintEqualToConstant:46.0],
+            [_iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:16.0],
+            [_iconBox.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_iconBox.widthAnchor constraintEqualToConstant:46.0],
+            [_iconBox.heightAnchor constraintEqualToConstant:46.0],
 
-            [iconView.centerXAnchor constraintEqualToAnchor:iconBox.centerXAnchor],
-            [iconView.centerYAnchor constraintEqualToAnchor:iconBox.centerYAnchor],
-            [iconView.widthAnchor constraintEqualToConstant:24.0],
-            [iconView.heightAnchor constraintEqualToConstant:24.0],
+            [_iconView.centerXAnchor constraintEqualToAnchor:_iconBox.centerXAnchor],
+            [_iconView.centerYAnchor constraintEqualToAnchor:_iconBox.centerYAnchor],
+            [_iconView.widthAnchor constraintEqualToConstant:24.0],
+            [_iconView.heightAnchor constraintEqualToConstant:24.0],
 
-            [textStack.leadingAnchor constraintEqualToAnchor:iconBox.trailingAnchor constant:14.0],
+            [textStack.leadingAnchor constraintEqualToAnchor:_iconBox.trailingAnchor constant:14.0],
             [textStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
             [textStack.trailingAnchor constraintLessThanOrEqualToAnchor:_chevronView.leadingAnchor constant:-12.0],
 
@@ -2310,6 +2587,9 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
             [_chevronView.widthAnchor constraintEqualToConstant:28.0],
             [_chevronView.heightAnchor constraintEqualToConstant:28.0],
         ]];
+
+        BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        [self applyPalette:ViSubDescDefaultPalette(isDark) animated:NO];
 
         // Dùng UITapGestureRecognizer để thắng các tap gesture của YouTube nhưng vẫn cho phép cuộn dọc bình thường
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTapGesture:)];
@@ -2322,14 +2602,36 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
     return self;
 }
 
+- (void)applyPalette:(NSDictionary<NSString *, UIColor *> *)palette animated:(BOOL)animated {
+    if (!palette) return;
+    _palette = palette;
+
+    void (^applyBlock)(void) = ^{
+        self.backgroundColor = palette[@"cardBg"];
+        self.layer.borderColor = palette[@"border"].CGColor;
+        self.iconBox.backgroundColor = palette[@"iconBg"];
+        self.iconView.tintColor = palette[@"accent"];
+        self.chevronView.tintColor = palette[@"accent"];
+    };
+
+    if (animated) {
+        [UIView animateWithDuration:0.25 animations:applyBlock];
+    } else {
+        applyBlock();
+    }
+}
+
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     [super traitCollectionDidChange:previousTraitCollection];
-    self.layer.borderColor = ViSubDescCardBorderColor().CGColor;
+    if (self.palette) {
+        self.layer.borderColor = self.palette[@"border"].CGColor;
+    }
 }
 
 - (void)setCardHighlighted:(BOOL)highlighted {
+    UIColor *target = highlighted ? self.palette[@"cardHighlight"] : self.palette[@"cardBg"];
     [UIView animateWithDuration:0.12 animations:^{
-        self.backgroundColor = highlighted ? ViSubDescCardHighlightColor() : ViSubDescCardBackgroundColor();
+        if (target) self.backgroundColor = target;
         self.transform = highlighted ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity;
     }];
 }
@@ -2389,15 +2691,17 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
 
 @end
 
-#pragma mark - Khung xổ toàn bộ nội dung mô tả
+#pragma mark - Khung xổ toàn bộ nội dung mô tả (Đồng bộ màu theo clip)
 
 @interface ViSubDescDropdownView : UIView
+@property (nonatomic, strong) UIView *topBar;
 @property (nonatomic, strong) UIButton *btnCopy;
 @property (nonatomic, strong) UIButton *collapseBtn;
 @property (nonatomic, strong) UITextView *textView;
 @property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
 @property (nonatomic, copy) NSString *rawDescription;
 @property (nonatomic, copy) void (^onCollapse)(void);
+- (void)applyPalette:(NSDictionary<NSString *, UIColor *> *)palette animated:(BOOL)animated;
 - (void)populateWithClipInfo:(NSDictionary<NSString *, NSString *> *)info;
 @end
 
@@ -2407,17 +2711,11 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
     self = [super initWithFrame:frame];
     if (self) {
         self.translatesAutoresizingMaskIntoConstraints = NO;
-        self.backgroundColor = ViSubDescDropdownBackgroundColor();
         self.clipsToBounds = YES;
         self.userInteractionEnabled = YES;
 
-        UIView *topBar = [[UIView alloc] init];
-        topBar.translatesAutoresizingMaskIntoConstraints = NO;
-        topBar.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
-            return (tc.userInterfaceStyle == UIUserInterfaceStyleDark)
-                ? [UIColor colorWithRed:0.16 green:0.11 blue:0.08 alpha:1.0]
-                : [UIColor colorWithRed:0.93 green:0.89 blue:0.85 alpha:1.0];
-        }];
+        _topBar = [[UIView alloc] init];
+        _topBar.translatesAutoresizingMaskIntoConstraints = NO;
 
         UILabel *headerTitle = [[UILabel alloc] init];
         headerTitle.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2430,8 +2728,6 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         [_btnCopy setTitle:@" Sao chép" forState:UIControlStateNormal];
         [_btnCopy setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
         _btnCopy.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-        _btnCopy.tintColor = ViSubDescAccentColor();
-        _btnCopy.backgroundColor = [ViSubDescAccentColor() colorWithAlphaComponent:0.16];
         _btnCopy.layer.cornerRadius = 8.0;
         _btnCopy.contentEdgeInsets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
         [_btnCopy addTarget:self action:@selector(handleCopy) forControlEvents:UIControlEventTouchUpInside];
@@ -2464,43 +2760,61 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
         };
         _textView.textContainerInset = UIEdgeInsetsMake(14.0, 16.0, 42.0, 16.0);
 
-        [topBar addSubview:headerTitle];
-        [topBar addSubview:_btnCopy];
-        [topBar addSubview:_collapseBtn];
-        [topBar addSubview:divider];
+        [_topBar addSubview:headerTitle];
+        [_topBar addSubview:_btnCopy];
+        [_topBar addSubview:_collapseBtn];
+        [_topBar addSubview:divider];
 
-        [self addSubview:topBar];
+        [self addSubview:_topBar];
         [self addSubview:_textView];
 
         [NSLayoutConstraint activateConstraints:@[
-            [topBar.topAnchor constraintEqualToAnchor:self.topAnchor],
-            [topBar.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-            [topBar.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-            [topBar.heightAnchor constraintEqualToConstant:52.0],
+            [_topBar.topAnchor constraintEqualToAnchor:self.topAnchor],
+            [_topBar.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+            [_topBar.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+            [_topBar.heightAnchor constraintEqualToConstant:52.0],
 
-            [headerTitle.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor constant:16.0],
-            [headerTitle.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+            [headerTitle.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor constant:16.0],
+            [headerTitle.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
 
-            [_collapseBtn.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor constant:-12.0],
-            [_collapseBtn.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+            [_collapseBtn.trailingAnchor constraintEqualToAnchor:_topBar.trailingAnchor constant:-12.0],
+            [_collapseBtn.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
 
             [_btnCopy.trailingAnchor constraintEqualToAnchor:_collapseBtn.leadingAnchor constant:-8.0],
-            [_btnCopy.centerYAnchor constraintEqualToAnchor:topBar.centerYAnchor],
+            [_btnCopy.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
 
             [headerTitle.trailingAnchor constraintLessThanOrEqualToAnchor:_btnCopy.leadingAnchor constant:-8.0],
 
-            [divider.leadingAnchor constraintEqualToAnchor:topBar.leadingAnchor],
-            [divider.trailingAnchor constraintEqualToAnchor:topBar.trailingAnchor],
-            [divider.bottomAnchor constraintEqualToAnchor:topBar.bottomAnchor],
+            [divider.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor],
+            [divider.trailingAnchor constraintEqualToAnchor:_topBar.trailingAnchor],
+            [divider.bottomAnchor constraintEqualToAnchor:_topBar.bottomAnchor],
             [divider.heightAnchor constraintEqualToConstant:(1.0 / [UIScreen mainScreen].scale)],
 
-            [_textView.topAnchor constraintEqualToAnchor:topBar.bottomAnchor],
+            [_textView.topAnchor constraintEqualToAnchor:_topBar.bottomAnchor],
             [_textView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
             [_textView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
             [_textView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
         ]];
+
+        BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        [self applyPalette:ViSubDescDefaultPalette(isDark) animated:NO];
     }
     return self;
+}
+
+- (void)applyPalette:(NSDictionary<NSString *, UIColor *> *)palette animated:(BOOL)animated {
+    if (!palette) return;
+    void (^applyBlock)(void) = ^{
+        self.backgroundColor = palette[@"dropdownBg"];
+        self.topBar.backgroundColor = palette[@"topBarBg"];
+        self.btnCopy.tintColor = palette[@"accent"];
+        self.btnCopy.backgroundColor = palette[@"iconBg"];
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.25 animations:applyBlock];
+    } else {
+        applyBlock();
+    }
 }
 
 - (void)populateWithClipInfo:(NSDictionary<NSString *, NSString *> *)info {
@@ -2573,41 +2887,7 @@ static NSString *ViSubDescNormalizeText(NSString *input) {
 
 @end
 
-#pragma mark - Quét & Tìm trọn ô màu nâu (Sản phẩm + Mô tả)
-
-static NSString *ViSubDescExtractNodeText(UIView *view) {
-    if (!view || view.hidden || view.alpha < 0.01) return @"";
-    if (view.tag == kViSubDescButtonTag || view.tag == kViSubDescDropdownTag) return @"";
-
-    NSMutableString *buf = [NSMutableString string];
-    if ([view isKindOfClass:[UILabel class]]) {
-        NSString *t = ((UILabel *)view).text;
-        if (t.length) [buf appendString:t];
-    } else if ([view isKindOfClass:[UITextView class]]) {
-        NSString *t = ((UITextView *)view).text;
-        if (t.length) [buf appendString:t];
-    }
-
-    if (buf.length == 0 && view.accessibilityLabel.length) {
-        [buf appendString:view.accessibilityLabel];
-    }
-
-    if (buf.length == 0) {
-        id node = ViSubDescSafeValue(view, @"keepalive_node");
-        if (node) {
-            id attr = ViSubDescSafeValue(node, @"attributedText");
-            if (!attr) {
-                id curNode = ViSubDescSafeValue(node, @"currentTextNode");
-                attr = ViSubDescSafeValue(curNode, @"attributedText");
-            }
-            if ([attr isKindOfClass:[NSAttributedString class]]) {
-                NSString *s = ((NSAttributedString *)attr).string;
-                if (s.length) [buf appendString:s];
-            }
-        }
-    }
-    return buf;
-}
+#pragma mark - Quét & Tìm trọn ô mô tả (Sản phẩm + Mô tả)
 
 static BOOL ViSubDescSubtreeHasForbidden(UIView *root, NSInteger depth) {
     if (!root || root.hidden || root.alpha < 0.01 || depth > 14) return NO;
@@ -2627,7 +2907,7 @@ static BOOL ViSubDescSubtreeHasForbidden(UIView *root, NSInteger depth) {
         for (NSString *m in markers) {
             if ([norm containsString:m]) return YES;
         }
-        // Tránh nuốt thanh nút "Tóm tắt" bên dưới ô nâu
+        // Tránh nuốt thanh nút "Tóm tắt" bên dưới thẻ mô tả
         if ([norm isEqualToString:@"tóm tắt"] ||
             [norm isEqualToString:@"summarize"] ||
             (norm.length <= 14 && [norm hasPrefix:@"tóm tắt "])) {
@@ -2697,7 +2977,6 @@ static BOOL ViSubDescHasVisibleBackground(UIView *v) {
     return NO;
 }
 
-// Leo lên thẻ cha cao nhất hợp lệ (KHÔNG dừng ở thẻ con bo góc nửa dưới nữa)
 static UIView *ViSubDescFindHighestCard(UIView *leaf, YTEngagementPanelView *panel) {
     CGFloat panelW = panel.bounds.size.width;
     CGFloat panelH = panel.bounds.size.height;
@@ -2722,7 +3001,6 @@ static UIView *ViSubDescFindHighestCard(UIView *leaf, YTEngagementPanelView *pan
     return highestValid;
 }
 
-// Nếu thẻ cha rộng 100% sát mép màn hình, thu gọn vào đúng lớp thẻ bo góc màu nâu bên trong (giữ nguyên full chiều cao)
 static UIView *ViSubDescTightenToRoundedCard(UIView *container, CGFloat panelW) {
     if (!container || container.bounds.size.width < panelW * 0.96) return container;
 
@@ -2832,7 +3110,7 @@ static NSDictionary *ViSubDescLocateTargetPlacement(YTEngagementPanelView *panel
         UIView *tightShop = ViSubDescTightenToRoundedCard(bestShopCard, panelW);
         UIView *tightDesc = ViSubDescTightenToRoundedCard(bestDescCard, panelW);
 
-        // Trường hợp 1: Cả 2 cùng nằm trong 1 thẻ cha màu nâu
+        // Trường hợp 1: Cả 2 cùng nằm trong 1 thẻ cha lớn
         UIView *common = ViSubDescFindCommonValidAncestor(tightShop, tightDesc, panel);
         if (common) {
             UIView *tightCommon = ViSubDescTightenToRoundedCard(common, panelW);
@@ -3197,7 +3475,7 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 %end
 
-#pragma mark - Hook YTEngagementPanelView (Nút bấm màu nâu đè trọn ô màu nâu)
+#pragma mark - Hook YTEngagementPanelView (Nút bấm tự đổi màu theo từng clip)
 
 static const void *kViSubDescDropdownTopConstraintKey = &kViSubDescDropdownTopConstraintKey;
 static const void *kViSubDescLastToggleTimeKey = &kViSubDescLastToggleTimeKey;
@@ -3216,7 +3494,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 
 %hook YTEngagementPanelView
 
-// Ưu tiên nhận cảm ứng trực tiếp cho nút màu nâu & khung mô tả đầy đủ (không để YouTube nuốt cảm ứng)
+// Ưu tiên nhận cảm ứng trực tiếp cho nút mô tả & khung xổ xuống (không để YouTube nuốt cảm ứng)
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     if (!self.hidden && self.alpha > 0.01 && [self visub_desc_isDescriptionPanel]) {
         // 1) Khi khung mô tả đầy đủ đang mở -> ưu tiên dropdown
@@ -3229,7 +3507,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
             }
         }
 
-        // 2) Khi chạm vào vùng nút màu nâu (và bên dưới thanh tiêu đề "Nội dung mô tả") -> trả thẳng về nút
+        // 2) Khi chạm vào vùng nút mô tả (bên dưới thanh tiêu đề "Nội dung mô tả") -> trả thẳng về nút
         UIView *btnView = [self viewWithTag:kViSubDescButtonTag];
         if ([btnView isKindOfClass:[ViSubDescButtonCard class]] && btnView.window && !btnView.hidden && btnView.alpha > 0.05) {
             CGFloat minTouchY = ViSubDescHeaderBottomY(self);
@@ -3242,6 +3520,17 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
         }
     }
     return %orig;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+    %orig;
+    if (previousTraitCollection &&
+        previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle &&
+        [self visub_desc_isDescriptionPanel]) {
+        objc_setAssociatedObject(self, kViSubDescSampledColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kViSubDescCurrentPaletteKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self visub_desc_scheduleScan];
+    }
 }
 
 - (void)didMoveToWindow {
@@ -3339,6 +3628,9 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     NSString *prevVid = objc_getAssociatedObject(self, kViSubDescLastVideoIDKey);
     if (prevVid.length && vid.length && ![prevVid isEqualToString:vid]) {
         [self visub_desc_hideDropdownAnimated:NO];
+        // Đổi sang clip mới -> reset màu để lấy đúng màu ambient của clip mới
+        objc_setAssociatedObject(self, kViSubDescSampledColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kViSubDescCurrentPaletteKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     if (vid.length) {
         objc_setAssociatedObject(self, kViSubDescLastVideoIDKey, vid, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -3363,12 +3655,36 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
     ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[hostView viewWithTag:kViSubDescButtonTag];
 
-    if (btn && btn.translatesAutoresizingMaskIntoConstraints != isUnion) {
+    if (btn && (![btn isKindOfClass:[ViSubDescButtonCard class]] || btn.translatesAutoresizingMaskIntoConstraints != isUnion)) {
         [btn removeFromSuperview];
         btn = nil;
     }
 
+    BOOL btnAlreadyOnHost = (btn != nil);
+
+    // Tự động lấy màu ambient trực tiếp theo từng clip (từ thẻ gốc hoặc 3 ô thống kê)
+    UIColor *sampledColor = ViSubDescSampleClipAmbientColor(self, hostView, btnAlreadyOnHost);
+    BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    NSDictionary<NSString *, UIColor *> *palette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
+    UIColor *lastSampled = objc_getAssociatedObject(self, kViSubDescSampledColorKey);
+
+    BOOL paletteChanged = NO;
+    if (sampledColor) {
+        if (!lastSampled || ViSubDescColorDistance(sampledColor, lastSampled) > 0.04) {
+            palette = ViSubDescBuildPaletteFromColor(sampledColor, isDark);
+            objc_setAssociatedObject(self, kViSubDescSampledColorKey, sampledColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(self, kViSubDescCurrentPaletteKey, palette, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            paletteChanged = YES;
+        }
+    } else if (!palette) {
+        palette = ViSubDescDefaultPalette(isDark);
+        objc_setAssociatedObject(self, kViSubDescCurrentPaletteKey, palette, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        paletteChanged = YES;
+    }
+
+    BOOL isNewlyCreated = NO;
     if (!btn) {
+        isNewlyCreated = YES;
         btn = [[ViSubDescButtonCard alloc] initWithFrame:CGRectZero];
         btn.tag = kViSubDescButtonTag;
         btn.layer.zPosition = 999.0;
@@ -3392,6 +3708,16 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
         }
     } else if (hostView.subviews.lastObject != btn) {
         [hostView bringSubviewToFront:btn];
+    }
+
+    if (palette && (isNewlyCreated || paletteChanged)) {
+        [btn applyPalette:palette animated:!isNewlyCreated];
+    }
+    if (paletteChanged && palette) {
+        UIView *dropView = [self viewWithTag:kViSubDescDropdownTag];
+        if ([dropView isKindOfClass:[ViSubDescDropdownView class]]) {
+            [(ViSubDescDropdownView *)dropView applyPalette:palette animated:YES];
+        }
     }
 
     if (isUnion) {
@@ -3455,6 +3781,15 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
         NSLayoutConstraint *topConstraint = objc_getAssociatedObject(self, kViSubDescDropdownTopConstraintKey);
         if (topConstraint) topConstraint.constant = topY;
     }
+
+    NSDictionary<NSString *, UIColor *> *palette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
+    if (!palette) {
+        BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+        UIColor *sampledColor = ViSubDescSampleClipAmbientColor(self, nil, YES);
+        palette = sampledColor ? ViSubDescBuildPaletteFromColor(sampledColor, isDark) : ViSubDescDefaultPalette(isDark);
+        objc_setAssociatedObject(self, kViSubDescCurrentPaletteKey, palette, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    [dropdown applyPalette:palette animated:NO];
 
     dropdown.hidden = NO;
     [dropdown populateWithClipInfo:info];
