@@ -3217,21 +3217,59 @@ static void ViSubDescCleanupStaleButtons(UIView *root, UIView *activeHost) {
     }
 }
 
-static void ViSubDescCleanOuterFrameAround(UIView *hostView,
-                                           YTEngagementPanelView *panel,
-                                           UIScrollView *sv) {
-    UIView *cur = hostView.superview;
+static const void *kViSubDescHiddenCardsKey = &kViSubDescHiddenCardsKey;
+
+static NSHashTable<UIView *> *ViSubDescHiddenCardsTable(YTEngagementPanelView *panel) {
+    NSHashTable<UIView *> *table = objc_getAssociatedObject(panel, kViSubDescHiddenCardsKey);
+    if (!table) {
+        table = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(panel, kViSubDescHiddenCardsKey, table, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return table;
+}
+
+static void ViSubDescRestoreHiddenCards(YTEngagementPanelView *panel) {
+    NSHashTable<UIView *> *table = objc_getAssociatedObject(panel, kViSubDescHiddenCardsKey);
+    if (!table) return;
+    for (UIView *v in [table allObjects]) {
+        v.hidden = NO;
+        v.alpha = 1.0;
+    }
+    [table removeAllObjects];
+}
+
+// Tìm đúng khung thẻ mô tả gốc lớn nhất phía sau (không chạm tới 3 ô thống kê, "Đặt câu hỏi", "Bản chép lời"...)
+static UIView *ViSubDescFindOriginalOuterCard(UIView *hostView,
+                                              YTEngagementPanelView *panel,
+                                              UIScrollView *sv) {
+    UIView *best = hostView;
+    UIView *cur = hostView;
     while (cur && cur != panel && cur != sv) {
         if ([cur isKindOfClass:[UICollectionViewCell class]]) break;
+        if ([NSStringFromClass([cur class]) containsString:@"ContentView"]) break;
         if (cur.bounds.size.height > panel.bounds.size.height * 0.45) break;
-        if (ViSubDescSubtreeHasForbidden(cur, 0)) break;
+        if (cur != hostView && ViSubDescSubtreeHasForbidden(cur, 0)) break;
 
-        if (cur.layer.borderWidth > 0.0) {
-            cur.layer.borderWidth = 0.0;
+        if (cur.bounds.size.width >= panel.bounds.size.width * 0.72 &&
+            cur.bounds.size.height >= 44.0) {
+            best = cur;
         }
-        cur.backgroundColor = [UIColor clearColor];
         cur = cur.superview;
     }
+    return best;
+}
+
+static void ViSubDescHideOriginalCard(UIView *cardToHide,
+                                      YTEngagementPanelView *panel,
+                                      UIView *btnView) {
+    if (!cardToHide || cardToHide == panel || [cardToHide isKindOfClass:[UIScrollView class]]) return;
+    // Không bao giờ ẩn nhầm nếu nút đang nằm bên trong view đó
+    if (btnView && [btnView isDescendantOfView:cardToHide]) return;
+
+    NSHashTable<UIView *> *table = ViSubDescHiddenCardsTable(panel);
+    [table addObject:cardToHide];
+    cardToHide.alpha = 0.0;
+    cardToHide.hidden = YES;
 }
 #pragma mark - Clip Audio Volume Hooks (0% - 100% khi bật ViSub dubbing)
 
@@ -3630,6 +3668,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     } else {
         [self visub_desc_stopScanTimer];
         [self visub_desc_hideDropdownAnimated:NO];
+        ViSubDescRestoreHiddenCards(self);
     }
 }
 
@@ -3708,6 +3747,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     NSString *prevVid = objc_getAssociatedObject(self, kViSubDescLastVideoIDKey);
     if (prevVid.length && vid.length && ![prevVid isEqualToString:vid]) {
         [self visub_desc_hideDropdownAnimated:NO];
+        ViSubDescRestoreHiddenCards(self);
         // Đổi sang clip mới -> reset màu để lấy đúng màu ambient của clip mới
         objc_setAssociatedObject(self, kViSubDescSampledColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(self, kViSubDescCurrentPaletteKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3717,10 +3757,25 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     }
 
     NSDictionary *placement = ViSubDescLocateTargetPlacement(self, info);
-    if (!placement) return;
+    UIView *hostView = nil;
+    BOOL isUnion = NO;
+    UIView *savedHiddenCard = nil;
 
-    UIView *hostView = placement[@"host"];
-    BOOL isUnion = [placement[@"isUnion"] boolValue];
+    if (placement) {
+        hostView = placement[@"host"];
+        isUnion = [placement[@"isUnion"] boolValue];
+    } else {
+        // Khi thẻ gốc đã được ẩn ở lần quét trước, dùng lại đúng thẻ đó để giữ vị trí nút
+        NSHashTable<UIView *> *table = objc_getAssociatedObject(self, kViSubDescHiddenCardsKey);
+        for (UIView *v in [table allObjects]) {
+            if (v.window == self.window && [v isDescendantOfView:self] && v.superview && v.bounds.size.height >= 44.0) {
+                savedHiddenCard = v;
+                hostView = v;
+                isUnion = NO;
+                break;
+            }
+        }
+    }
     if (!hostView) return;
 
     UIScrollView *sv = isUnion ? (UIScrollView *)hostView : ViSubDescEnclosingScrollView(hostView);
@@ -3734,10 +3789,6 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     while (cur && cur != self) {
         cur.userInteractionEnabled = YES;
         cur = cur.superview;
-    }
-
-    if (useFrameLayout && !isUnion) {
-        ViSubDescCleanOuterFrameAround(hostView, self, sv);
     }
 
     NSDictionary *statsBounds = ViSubDescMeasureStatsBounds(self);
@@ -3853,6 +3904,12 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
                 btn.frame = targetFrame;
             }
         }
+    }
+
+    // Ẩn hoàn toàn ô mô tả lớn phía sau sau khi đã đặt nút xong lên UIScrollView
+    if (useFrameLayout && !isUnion) {
+        UIView *outerCard = savedHiddenCard ?: ViSubDescFindOriginalOuterCard(hostView, self, sv);
+        ViSubDescHideOriginalCard(outerCard, self, btn);
     }
 
     [btn applyCornerRadius:statsCornerRadius];
