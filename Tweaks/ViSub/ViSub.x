@@ -41,6 +41,9 @@ static __thread BOOL gViSubInternalVolumeSet = NO;
 @interface YTReelWatchHeaderView : UIView
 @end
 
+@interface YTHUDMessageView : UIView
+@end
+
 @interface YTPlayerViewController : UIViewController
 @property (nonatomic, readonly) NSString *contentVideoID;
 @property (nonatomic, readonly) id playerResponse;
@@ -2871,24 +2874,38 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
         headerTitle.font = [UIFont boldSystemFontOfSize:15.5];
         headerTitle.textColor = [UIColor labelColor];
 
-        _btnCopy = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration *copyCfg = [UIButtonConfiguration filledButtonConfiguration];
+        copyCfg.title = @"Sao chép";
+        copyCfg.image = [UIImage systemImageNamed:@"doc.on.doc"];
+        copyCfg.imagePadding = 5.0;
+        copyCfg.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+        copyCfg.background.cornerRadius = 8.0;
+        copyCfg.contentInsets = NSDirectionalEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
+        copyCfg.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *incoming) {
+            NSMutableDictionary *m = [incoming mutableCopy];
+            m[NSFontAttributeName] = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            return m;
+        };
+        _btnCopy = [UIButton buttonWithConfiguration:copyCfg primaryAction:nil];
         _btnCopy.translatesAutoresizingMaskIntoConstraints = NO;
-        [_btnCopy setTitle:@" Sao chép" forState:UIControlStateNormal];
-        [_btnCopy setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
-        _btnCopy.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-        _btnCopy.layer.cornerRadius = 8.0;
-        _btnCopy.contentEdgeInsets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
         [_btnCopy addTarget:self action:@selector(handleCopy) forControlEvents:UIControlEventTouchUpInside];
 
-        _collapseBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        UIButtonConfiguration *collapseCfg = [UIButtonConfiguration filledButtonConfiguration];
+        collapseCfg.title = @"Thu gọn";
+        collapseCfg.image = [UIImage systemImageNamed:@"chevron.up"];
+        collapseCfg.imagePadding = 5.0;
+        collapseCfg.cornerStyle = UIButtonConfigurationCornerStyleFixed;
+        collapseCfg.background.cornerRadius = 8.0;
+        collapseCfg.contentInsets = NSDirectionalEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
+        collapseCfg.baseForegroundColor = [UIColor labelColor];
+        collapseCfg.baseBackgroundColor = [UIColor tertiarySystemFillColor];
+        collapseCfg.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *incoming) {
+            NSMutableDictionary *m = [incoming mutableCopy];
+            m[NSFontAttributeName] = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
+            return m;
+        };
+        _collapseBtn = [UIButton buttonWithConfiguration:collapseCfg primaryAction:nil];
         _collapseBtn.translatesAutoresizingMaskIntoConstraints = NO;
-        [_collapseBtn setTitle:@" Thu gọn" forState:UIControlStateNormal];
-        [_collapseBtn setImage:[UIImage systemImageNamed:@"chevron.up"] forState:UIControlStateNormal];
-        _collapseBtn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightSemibold];
-        _collapseBtn.tintColor = [UIColor labelColor];
-        _collapseBtn.backgroundColor = [UIColor tertiarySystemFillColor];
-        _collapseBtn.layer.cornerRadius = 8.0;
-        _collapseBtn.contentEdgeInsets = UIEdgeInsetsMake(6.0, 10.0, 6.0, 10.0);
         [_collapseBtn addTarget:self action:@selector(handleCollapse) forControlEvents:UIControlEventTouchUpInside];
 
         UIView *divider = [[UIView alloc] init];
@@ -2955,8 +2972,12 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
     void (^applyBlock)(void) = ^{
         self.backgroundColor = palette[@"dropdownBg"];
         self.topBar.backgroundColor = palette[@"topBarBg"];
-        self.btnCopy.tintColor = palette[@"accent"];
-        self.btnCopy.backgroundColor = palette[@"iconBg"];
+        UIButtonConfiguration *cfg = [self.btnCopy.configuration copy];
+        if (cfg) {
+            cfg.baseForegroundColor = palette[@"accent"];
+            cfg.baseBackgroundColor = palette[@"iconBg"];
+            self.btnCopy.configuration = cfg;
+        }
     };
     if (animated) {
         [UIView animateWithDuration:0.25 animations:applyBlock];
@@ -3018,14 +3039,22 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
 - (void)handleCopy {
     if (!self.rawDescription.length) return;
     [UIPasteboard generalPasteboard].string = self.rawDescription;
-    [self.btnCopy setTitle:@" Đã chép" forState:UIControlStateNormal];
-    [self.btnCopy setImage:[UIImage systemImageNamed:@"checkmark"] forState:UIControlStateNormal];
+    UIButtonConfiguration *copiedCfg = [self.btnCopy.configuration copy];
+    if (copiedCfg) {
+        copiedCfg.title = @"Đã chép";
+        copiedCfg.image = [UIImage systemImageNamed:@"checkmark"];
+        self.btnCopy.configuration = copiedCfg;
+    }
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        [s.btnCopy setTitle:@" Sao chép" forState:UIControlStateNormal];
-        [s.btnCopy setImage:[UIImage systemImageNamed:@"doc.on.doc"] forState:UIControlStateNormal];
+        UIButtonConfiguration *resetCfg = [s.btnCopy.configuration copy];
+        if (resetCfg) {
+            resetCfg.title = @"Sao chép";
+            resetCfg.image = [UIImage systemImageNamed:@"doc.on.doc"];
+            s.btnCopy.configuration = resetCfg;
+        }
     });
 }
 
@@ -3558,9 +3587,10 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
             text = [NSString stringWithFormat:@"%@ %@", t ?: @"", [message description] ?: @""].lowercaseString;
         }
         if ([text containsString:@"đột ngột"] || [text containsString:@"unexpectedly"] || [text containsString:@"crashed"]) {
-            self.hidden = YES;
-            self.alpha = 0.0;
-            self.userInteractionEnabled = NO;
+            UIView *hudView = (UIView *)self;
+            hudView.hidden = YES;
+            hudView.alpha = 0.0;
+            hudView.userInteractionEnabled = NO;
         }
     } @catch (NSException *e) {}
     return self;
