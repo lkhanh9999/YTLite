@@ -173,6 +173,7 @@ static id ViSubAudioLock(void) {
 
 static void ViSubRegisterAudioTarget(id target, float origVolume) {
     if (!target) return;
+    if (!isfinite(origVolume)) origVolume = 1.0f;
     objc_setAssociatedObject(target, kViSubOrigVolumeKey, @(origVolume), OBJC_ASSOCIATION_RETAIN);
     if (!objc_getAssociatedObject(target, kViSubRegisteredAudioKey)) {
         objc_setAssociatedObject(target, kViSubRegisteredAudioKey, @YES, OBJC_ASSOCIATION_RETAIN);
@@ -317,6 +318,17 @@ static NSURLRequest *ViSubCleanRequest(NSURL *url) {
 static BOOL ViSubHasAlphanumeric(NSString *input) {
     if (!input.length) return NO;
     return [input rangeOfCharacterFromSet:[NSCharacterSet alphanumericCharacterSet]].location != NSNotFound;
+}
+
+static BOOL ViSubLooksVietnamese(NSString *input) {
+    if (!input.length) return NO;
+    static NSCharacterSet *viChars = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        viChars = [NSCharacterSet characterSetWithCharactersInString:
+                   @"ăâđêôơưĂÂĐÊÔƠƯáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵÁÀẢÃẠẤẦẨẪẬẮẰẲẴẶÉÈẺẼẸẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌỐỒỔỖỘỚỜỞỠỢÚÙỦŨỤỨỪỬỮỰÝỲỶỸỴ"];
+    });
+    return [input rangeOfCharacterFromSet:viChars].location != NSNotFound;
 }
 
 static NSString *ViSubDecodeEntities(NSString *input) {
@@ -568,7 +580,7 @@ static NSArray<NSString *> *ViSubSplitTextForTts(NSString *text, NSUInteger maxL
 
 static void ViSubTranslateSingleFallback(NSString *line, void (^completion)(NSString * _Nullable translated)) {
     NSString *encoded = ViSubPercentEncode(line);
-    NSString *urlStr = [NSString stringWithFormat:@"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=vi&q=%@", encoded];
+    NSString *urlStr = [NSString stringWithFormat:@"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=vi&q=%@", encoded];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) {
         if (completion) completion(nil);
@@ -630,7 +642,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
         return;
     }
 
-    NSString *urlStr = [NSString stringWithFormat:@"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t&q=%@", encoded];
+    NSString *urlStr = [NSString stringWithFormat:@"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=vi&dt=t&q=%@", encoded];
     NSURL *url = [NSURL URLWithString:urlStr];
     if (!url) {
         if (completion) completion(nil);
@@ -1045,15 +1057,27 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (self.bounds.size.height > 80.0 && self.bounds.size.width > 80.0) {
+        CGFloat maxLabelW = MAX(120.0, self.bounds.size.width * 0.88 - 24.0);
+        if (fabs(self.viLabel.preferredMaxLayoutWidth - maxLabelW) > 1.0) {
+            self.viLabel.preferredMaxLayoutWidth = maxLabelW;
+        }
+        if (fabs(self.enLabel.preferredMaxLayoutWidth - maxLabelW) > 1.0) {
+            self.enLabel.preferredMaxLayoutWidth = maxLabelW;
+        }
         CGFloat minBottom = -(self.bounds.size.height - 80.0);
         CGFloat clampedBottom = MIN(-10.0, MAX(minBottom, self.customBottomOffset));
         CGFloat maxCenterX = self.bounds.size.width * 0.35;
         CGFloat clampedCenterX = MIN(maxCenterX, MAX(-maxCenterX, self.customCenterXOffset));
-        if (fabs(self.bottomConstraint.constant - clampedBottom) > 0.5) {
-            self.bottomConstraint.constant = clampedBottom;
-        }
-        if (fabs(self.centerXConstraint.constant - clampedCenterX) > 0.5) {
-            self.centerXConstraint.constant = clampedCenterX;
+        BOOL needBottom = fabs(self.bottomConstraint.constant - clampedBottom) > 0.5;
+        BOOL needCenter = fabs(self.centerXConstraint.constant - clampedCenterX) > 0.5;
+        if (needBottom || needCenter) {
+            __weak typeof(self) weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (!s) return;
+                if (needBottom) s.bottomConstraint.constant = clampedBottom;
+                if (needCenter) s.centerXConstraint.constant = clampedCenterX;
+            });
         }
     }
 }
@@ -1197,15 +1221,34 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 }
 
 - (void)updateWithVi:(NSString *)viText en:(NSString *)enText {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self updateWithVi:viText en:enText];
+        });
+        return;
+    }
     if (!ViSubBool(kPrefSubEnabled) || (!viText.length && !enText.length)) {
-        self.pillBox.hidden = YES;
+        if (!self.pillBox.hidden) {
+            self.pillBox.hidden = YES;
+        }
         return;
     }
     self.statusToken += 1;
-    self.viLabel.text = viText ?: @"";
-    self.enLabel.text = enText ?: @"";
-    self.enLabel.hidden = !ViSubBool(kPrefBilingual) || !enText.length;
-    self.pillBox.hidden = NO;
+    NSString *nextVi = viText ?: @"";
+    NSString *nextEn = enText ?: @"";
+    if (![self.viLabel.text isEqualToString:nextVi]) {
+        self.viLabel.text = nextVi;
+    }
+    if (![self.enLabel.text isEqualToString:nextEn]) {
+        self.enLabel.text = nextEn;
+    }
+    BOOL hideEn = !ViSubBool(kPrefBilingual) || !nextEn.length;
+    if (self.enLabel.hidden != hideEn) {
+        self.enLabel.hidden = hideEn;
+    }
+    if (self.pillBox.hidden) {
+        self.pillBox.hidden = NO;
+    }
 }
 
 @end
@@ -1725,7 +1768,14 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 }
 
 - (void)handleLiveCaptionView:(UIView *)captionView {
-    if (!captionView) return;
+    if (![NSThread isMainThread]) {
+        __weak UIView *weakCap = captionView;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self handleLiveCaptionView:weakCap];
+        });
+        return;
+    }
+    if (!captionView || ![captionView isKindOfClass:[UIView class]] || !captionView.window) return;
     if (!self.activePlayerVC || !self.activePlayerVC.isViewLoaded || ![captionView isDescendantOfView:self.activePlayerVC.view]) return;
     self.nativeCaptionView = captionView;
     [self applyNativeCaptionVisibility];
@@ -1760,6 +1810,12 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     }
     self.lastLiveEnText = enText;
     self.lastLiveCaptionTime = nowWall;
+
+    // Nếu phụ đề live của clip đã là Tiếng Việt sẵn -> hiển thị trực tiếp, không gửi dịch vòng vèo
+    if (ViSubLooksVietnamese(enText)) {
+        [self.overlayView updateWithVi:enText en:@""];
+        return;
+    }
 
     NSString *cachedVi = [self.livePhraseCache objectForKey:enText];
     if (cachedVi.length) {
@@ -2092,15 +2148,21 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
 static id ViSubDescSafeValue(id obj, NSString *selectorName) {
     if (!obj || !selectorName.length) return nil;
+    if (![NSThread isMainThread]) return nil;
     @try {
         SEL sel = NSSelectorFromString(selectorName);
         if ([obj respondsToSelector:sel]) {
+            NSMethodSignature *sig = [obj methodSignatureForSelector:sel];
+            const char *retType = sig ? [sig methodReturnType] : NULL;
+            if (sig && sig.numberOfArguments == 2 && retType && (retType[0] == '@' || retType[0] == '#')) {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-            return [obj performSelector:sel];
+                return [obj performSelector:sel];
 #pragma clang diagnostic pop
+            }
+            return nil;
         }
-        return [obj valueForKey:selectorName];
+        return nil;
     } @catch (NSException *e) {
         return nil;
     }
@@ -2276,15 +2338,35 @@ static UIColor *ViSubDescResolvedViewColor(UIView *view) {
     return [raw resolvedColorWithTraitCollection:view.traitCollection];
 }
 
-// Đọc màu trực tiếp 1 pixel từ CALayer (dùng khi YouTube vẽ nền vào layer.contents bằng Texture)
+// Đọc màu trực tiếp từ thuộc tính view/CGImage (tuyệt đối KHÔNG gọi renderInContext: trên Texture CALayer để tránh crash CoreAnimation)
 static UIColor *ViSubDescSamplePointColor(UIView *view, CGPoint point) {
     if (!view || !view.layer || view.bounds.size.width < 16.0 || view.bounds.size.height < 16.0) return nil;
-    CGFloat x = MAX(1.0, MIN(view.bounds.size.width - 2.0, point.x));
-    CGFloat y = MAX(1.0, MIN(view.bounds.size.height - 2.0, point.y));
+    UIColor *direct = ViSubDescResolvedViewColor(view);
+    if (direct) return direct;
+
+    id contents = view.layer.contents;
+    if (!contents) return nil;
+    CFTypeRef rawRef = (__bridge CFTypeRef)contents;
+    if (CFGetTypeID(rawRef) != CGImageGetTypeID()) return nil;
+    CGImageRef img = (CGImageRef)rawRef;
+    size_t imgW = CGImageGetWidth(img);
+    size_t imgH = CGImageGetHeight(img);
+    if (imgW < 2 || imgH < 2) return nil;
+
+    CGFloat nx = MAX(0.0, MIN(0.999, point.x / MAX(1.0, view.bounds.size.width)));
+    CGFloat ny = MAX(0.0, MIN(0.999, point.y / MAX(1.0, view.bounds.size.height)));
+    size_t pxX = MIN(imgW - 1, (size_t)(nx * (CGFloat)imgW));
+    size_t pxY = MIN(imgH - 1, (size_t)(ny * (CGFloat)imgH));
+
+    CGImageRef cropped = CGImageCreateWithImageInRect(img, CGRectMake((CGFloat)pxX, (CGFloat)pxY, 1.0, 1.0));
+    if (!cropped) return nil;
 
     unsigned char pixel[4] = {0, 0, 0, 0};
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    if (!cs) return nil;
+    if (!cs) {
+        CGImageRelease(cropped);
+        return nil;
+    }
 
     CGContextRef ctx = CGBitmapContextCreate(pixel,
                                              1,
@@ -2294,11 +2376,14 @@ static UIColor *ViSubDescSamplePointColor(UIView *view, CGPoint point) {
                                              cs,
                                              kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(cs);
-    if (!ctx) return nil;
+    if (!ctx) {
+        CGImageRelease(cropped);
+        return nil;
+    }
 
-    CGContextTranslateCTM(ctx, -x, -y);
-    [view.layer renderInContext:ctx];
+    CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, 1.0, 1.0), cropped);
     CGContextRelease(ctx);
+    CGImageRelease(cropped);
 
     CGFloat a = (CGFloat)pixel[3] / 255.0;
     if (a < 0.35) return nil;
@@ -3288,6 +3373,7 @@ static void ViSubDescHideOriginalCard(UIView *cardToHide,
 }
 
 - (void)setVolume:(float)volume {
+    if (!isfinite(volume)) volume = 1.0f;
     if (gViSubInternalVolumeSet) {
         %orig(volume);
         return;
@@ -3298,14 +3384,24 @@ static void ViSubDescHideOriginalCard(UIView *cardToHide,
 }
 
 - (void)enqueueSampleBuffer:(CMSampleBufferRef)sampleBuffer {
+    float scale = gViSubClipVolumeScale;
+    if (scale >= 0.999f) {
+        %orig;
+        return;
+    }
     if (!objc_getAssociatedObject(self, kViSubRegisteredAudioKey)) {
-        float curVol = 1.0f;
-        @try { curVol = self.volume; } @catch (NSException *e) {}
-        ViSubRegisterAudioTarget(self, curVol);
-        float scale = gViSubClipVolumeScale;
-        if (scale < 0.999f) {
-            ViSubApplyClipVolumeToTarget(self, scale);
-        }
+        __weak AVSampleBufferAudioRenderer *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong AVSampleBufferAudioRenderer *s = weakSelf;
+            if (!s) return;
+            float curVol = 1.0f;
+            @try { curVol = s.volume; } @catch (NSException *e) {}
+            ViSubRegisterAudioTarget(s, curVol);
+            float curScale = gViSubClipVolumeScale;
+            if (curScale < 0.999f) {
+                ViSubApplyClipVolumeToTarget(s, curScale);
+            }
+        });
     }
     %orig;
 }
@@ -3448,10 +3544,12 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 %end
 
-// Chặn thông báo "Rất tiếc vì YouTube đã thoát đột ngột vào lần trước" sau khi crash
+// Ẩn thông báo "Rất tiếc vì YouTube đã thoát đột ngột vào lần trước" (không return nil từ init để tránh crash caller)
 %hook YTHUDMessageView
 
 - (id)initWithMessage:(id)message dismissHandler:(id)handler {
+    self = %orig;
+    if (!self) return nil;
     @try {
         NSString *text = @"";
         if ([message respondsToSelector:@selector(valueForKey:)]) {
@@ -3460,10 +3558,12 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
             text = [NSString stringWithFormat:@"%@ %@", t ?: @"", [message description] ?: @""].lowercaseString;
         }
         if ([text containsString:@"đột ngột"] || [text containsString:@"unexpectedly"] || [text containsString:@"crashed"]) {
-            return nil;
+            self.hidden = YES;
+            self.alpha = 0.0;
+            self.userInteractionEnabled = NO;
         }
     } @catch (NSException *e) {}
-    return %orig;
+    return self;
 }
 
 %end
@@ -3585,9 +3685,12 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     YTPlayerViewController *activeVC = [ViSubManager shared].activePlayerVC;
     if (!activeVC || !activeVC.isViewLoaded || !activeVC.view.window) return;
     UIView *cv = [self respondsToSelector:@selector(captionView)] ? [self captionView] : self.view;
-    if (!cv || ![cv isDescendantOfView:activeVC.view]) return;
+    if (!cv || !cv.window || ![cv isDescendantOfView:activeVC.view]) return;
+    __weak UIView *weakCV = cv;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[ViSubManager shared] handleLiveCaptionView:cv];
+        __strong UIView *strongCV = weakCV;
+        if (!strongCV || !strongCV.window) return;
+        [[ViSubManager shared] handleLiveCaptionView:strongCV];
     });
 }
 
@@ -3705,7 +3808,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 - (void)visub_desc_startScanTimer {
     [self visub_desc_stopScanTimer];
     __weak typeof(self) weakSelf = self;
-    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.45 repeats:YES block:^(NSTimer * _Nonnull t) {
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.85 repeats:YES block:^(NSTimer * _Nonnull t) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || !s.window || ![s visub_desc_isDescriptionPanel]) {
             [t invalidate];
@@ -3730,7 +3833,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     if ([objc_getAssociatedObject(self, kViSubDescScanPendingKey) boolValue]) return;
     objc_setAssociatedObject(self, kViSubDescScanPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         objc_setAssociatedObject(s, kViSubDescScanPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3745,7 +3848,8 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     NSDictionary<NSString *, NSString *> *info = ViSubDescFetchClipInfo(self);
     NSString *vid = info[@"videoID"] ?: @"";
     NSString *prevVid = objc_getAssociatedObject(self, kViSubDescLastVideoIDKey);
-    if (prevVid.length && vid.length && ![prevVid isEqualToString:vid]) {
+    BOOL videoChanged = (prevVid.length && vid.length && ![prevVid isEqualToString:vid]);
+    if (videoChanged) {
         [self visub_desc_hideDropdownAnimated:NO];
         ViSubDescRestoreHiddenCards(self);
         // Đổi sang clip mới -> reset màu để lấy đúng màu ambient của clip mới
@@ -3754,6 +3858,13 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     }
     if (vid.length) {
         objc_setAssociatedObject(self, kViSubDescLastVideoIDKey, vid, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+
+    // Nếu nút bấm & màu đã ổn định cho video hiện tại, bỏ qua quét nặng lặp lại
+    UIView *existingBtn = [self viewWithTag:kViSubDescButtonTag];
+    NSDictionary<NSString *, UIColor *> *cachedPalette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
+    if (!videoChanged && [existingBtn isKindOfClass:[ViSubDescButtonCard class]] && existingBtn.window == self.window && cachedPalette) {
+        return;
     }
 
     NSDictionary *placement = ViSubDescLocateTargetPlacement(self, info);

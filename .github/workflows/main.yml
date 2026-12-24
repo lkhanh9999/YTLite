@@ -16,16 +16,16 @@ on:
         default: true
 
       enable_youpip:
-        description: "Integrate YouPiP"
+        description: "Integrate YouPiP (Tối ưu PiP iOS 16.6.1)"
         type: boolean
         required: true
-        default: false
+        default: true
 
       enable_ytuhd:
-        description: "Integrate YTUHD"
+        description: "Integrate YTUHD (Mở khóa VP9 1440p/4K cho iPhone 11 Pro Max)"
         type: boolean
         required: true
-        default: false
+        default: true
 
       enable_yq:
         description: "Integrate YouQuality"
@@ -46,7 +46,13 @@ on:
         default: false
 
       enable_demc:
-        description: "Integrate DontEatMyContent"
+        description: "Integrate DontEatMyContent (Tránh tai thỏ iPhone 11 Pro Max)"
+        type: boolean
+        required: true
+        default: true
+
+      enable_safari_ext:
+        description: "Integrate Open in YouTube Safari Extension (Tắt để IPA nhẹ & tránh tốn App ID)"
         type: boolean
         required: true
         default: false
@@ -97,6 +103,7 @@ jobs:
       enable_ryd: ${{ inputs.enable_ryd }}
       enable_ytabc: ${{ inputs.enable_ytabc }}
       enable_demc: ${{ inputs.enable_demc }}
+      enable_safari_ext: ${{ inputs.enable_safari_ext }}
       tweak_version: ${{ inputs.tweak_version }}
 
   package:
@@ -116,7 +123,7 @@ jobs:
       - name: Hide sensitive inputs
         uses: levibostian/action-hide-sensitive-inputs@v1
         with:
-          exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_visub,enable_ytabc,enable_youpip,enable_ytplaybackfix,enable_yq,enable_ytuhd,info_note,tweak_version
+          exclude_inputs: bundle_id,display_name,enable_demc,enable_ryd,enable_safari_ext,enable_visub,enable_ytabc,enable_youpip,enable_ytplaybackfix,enable_yq,enable_ytuhd,info_note,tweak_version
 
       - name: Install Linux tools & cyan
         run: |
@@ -129,6 +136,10 @@ jobs:
       - name: Download and validate IPA
         run: |
           url="${{ github.event.inputs.ipa_url }}"
+          if [ -z "$url" ]; then
+            echo "::error::Missing ipa_url: Vui lòng nhập link IPA YouTube gốc đã giải mã (decrypted IPA) khi chạy workflow."
+            exit 1
+          fi
           if [[ "$url" == *"dropbox.com"* ]]; then
             url="${url/dl=0/dl=1}"
           fi
@@ -142,11 +153,19 @@ jobs:
       - name: Inject tweaks into IPA
         run: |
           tweaks="ytplus.deb"
+          has_appex=0
           for f in *.deb *.appex; do
-            [ -e "$f" ] && [ "$f" != "ytplus.deb" ] && tweaks="$tweaks $f"
+            [ -e "$f" ] || continue
+            [ "$f" = "ytplus.deb" ] && continue
+            [[ "$f" == *.appex ]] && has_appex=1
+            tweaks="$tweaks $f"
           done
           echo "Tweaks: $tweaks"
-          cyan -i youtube.ipa -o YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa -uwef $tweaks -n "${{ github.event.inputs.display_name }}" -b ${{ github.event.inputs.bundle_id }}
+          if [ "$has_appex" -eq 1 ]; then
+            cyan -i youtube.ipa -o YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa -uwf $tweaks -n "${{ github.event.inputs.display_name }}" -b "${{ github.event.inputs.bundle_id }}"
+          else
+            cyan -i youtube.ipa -o YouTubePlus_${{ github.event.inputs.tweak_version }}.ipa -uwef $tweaks -n "${{ github.event.inputs.display_name }}" -b "${{ github.event.inputs.bundle_id }}"
+          fi
 
       - name: Upload IPA as artifact
         uses: actions/upload-artifact@v7

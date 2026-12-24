@@ -43,6 +43,11 @@ on:
         required: true
         default: false
 
+      enable_safari_ext:
+        type: boolean
+        required: false
+        default: false
+
       tweak_version:
         type: string
         required: false
@@ -274,10 +279,16 @@ jobs:
       - name: Build ViSub
         if: ${{ inputs.enable_visub }}
         run: |
-          cd repo-src/Tweaks/ViSub && make clean package DEBUG=0 FINALPACKAGE=1
+          cd repo-src/Tweaks/ViSub && make clean package ARCHS=arm64 DEBUG=0 FINALPACKAGE=1
           mv packages/*.deb "$GITHUB_WORKSPACE/visub.deb"
+          file_type=$(file --mime-type -b "$GITHUB_WORKSPACE/visub.deb")
+          if [[ "$file_type" != "application/vnd.debian.binary-package" ]]; then
+            echo "::error::Build ViSub thất bại hoặc file deb không hợp lệ ($file_type)."
+            exit 1
+          fi
 
       - name: Clone Open in YouTube (Safari extension)
+        if: ${{ inputs.enable_safari_ext }}
         run: |
           git clone --quiet -n --depth=1 --filter=tree:0 https://github.com/BillyCurtis/OpenYouTubeSafariExtension
           cd OpenYouTubeSafariExtension

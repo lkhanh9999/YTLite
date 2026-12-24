@@ -1,0 +1,5 @@
+{
+  "name": "YouTube Plus (YTLite)",
+  "description": "Web port and interactive YouTube Plus (YTLite) enhancer studio with live player, SponsorBlock, Download Manager, feed customization, OLED mode, and preferences management.",
+  "requestFramePermissions": []
+}
