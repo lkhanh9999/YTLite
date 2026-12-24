@@ -19,6 +19,12 @@ static const void *kViSubDescDropdownOpenKey = &kViSubDescDropdownOpenKey;
 static const void *kViSubDescLastVideoIDKey = &kViSubDescLastVideoIDKey;
 static const void *kViSubDescCurrentPaletteKey = &kViSubDescCurrentPaletteKey;
 static const void *kViSubDescSampledColorKey = &kViSubDescSampledColorKey;
+static const void *kViSubDescScanAttemptsKey = &kViSubDescScanAttemptsKey;
+static const void *kViSubDescLastWidthKey = &kViSubDescLastWidthKey;
+static const void *kViSubCaptionPollPendingKey = &kViSubCaptionPollPendingKey;
+static const void *kViSubLastTickWallKey = &kViSubLastTickWallKey;
+static const void *kViSubLastTickVideoTimeKey = &kViSubLastTickVideoTimeKey;
+static const void *kViSubShortsGuardKey = &kViSubShortsGuardKey;
 
 static volatile float gViSubClipVolumeScale = 1.0f;
 static __thread BOOL gViSubInternalVolumeSet = NO;
@@ -880,11 +886,10 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 @property (nonatomic, strong) UIButton *subToggleBtn;
 @property (nonatomic, strong) UIButton *dubToggleBtn;
 @property (nonatomic, strong) UIView *volumePopup;
+@property (nonatomic, strong) UILabel *volumeIconLabel;
 @property (nonatomic, strong) UISlider *volumeSlider;
 @property (nonatomic, strong) UILabel *volumePercentLabel;
 @property (nonatomic, assign) NSUInteger volumePopupToken;
-@property (nonatomic, strong) NSLayoutConstraint *bottomConstraint;
-@property (nonatomic, strong) NSLayoutConstraint *centerXConstraint;
 @property (nonatomic, assign) CGFloat customBottomOffset;
 @property (nonatomic, assign) CGFloat customCenterXOffset;
 @property (nonatomic, assign) NSUInteger statusToken;
@@ -894,6 +899,7 @@ static void ViSubTranslateBatch(NSArray<NSString *> *texts, void (^completion)(N
 - (void)updateWithVi:(NSString *)viText en:(NSString *)enText;
 - (void)showTemporaryStatus:(NSString *)msg duration:(NSTimeInterval)seconds;
 - (void)refreshAppearance;
+- (void)layoutPillBoxFrame;
 @end
 
 static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
@@ -903,13 +909,13 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.translatesAutoresizingMaskIntoConstraints = YES;
+        self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         self.userInteractionEnabled = YES;
         _customBottomOffset = -34.0;
         _customCenterXOffset = 0.0;
 
-        _pillBox = [[UIView alloc] init];
-        _pillBox.translatesAutoresizingMaskIntoConstraints = NO;
+        _pillBox = [[UIView alloc] initWithFrame:CGRectZero];
         _pillBox.backgroundColor = [UIColor colorWithWhite:0.05 alpha:0.74];
         _pillBox.layer.cornerRadius = 8.0;
         _pillBox.clipsToBounds = YES;
@@ -918,42 +924,32 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
         UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
         [_pillBox addGestureRecognizer:pan];
 
-        _viLabel = [[UILabel alloc] init];
-        _viLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _viLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _viLabel.textColor = [UIColor whiteColor];
         _viLabel.textAlignment = NSTextAlignmentCenter;
         _viLabel.numberOfLines = 0;
 
-        _enLabel = [[UILabel alloc] init];
-        _enLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _enLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _enLabel.textColor = [UIColor colorWithWhite:0.86 alpha:0.95];
         _enLabel.textAlignment = NSTextAlignmentCenter;
         _enLabel.numberOfLines = 0;
 
-        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[_viLabel, _enLabel]];
-        stack.translatesAutoresizingMaskIntoConstraints = NO;
-        stack.axis = UILayoutConstraintAxisVertical;
-        stack.spacing = 3.0;
-        stack.alignment = UIStackViewAlignmentCenter;
-
-        [_pillBox addSubview:stack];
+        [_pillBox addSubview:_viLabel];
+        [_pillBox addSubview:_enLabel];
         [self addSubview:_pillBox];
 
-        _quickToolbar = [[UIView alloc] init];
-        _quickToolbar.translatesAutoresizingMaskIntoConstraints = NO;
+        _quickToolbar = [[UIView alloc] initWithFrame:CGRectZero];
         _quickToolbar.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.76];
         _quickToolbar.layer.cornerRadius = 14.0;
         _quickToolbar.alpha = 1.0;
 
         _subToggleBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        _subToggleBtn.translatesAutoresizingMaskIntoConstraints = NO;
         [_subToggleBtn setTitle:@"VI" forState:UIControlStateNormal];
         _subToggleBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0];
         _subToggleBtn.layer.cornerRadius = 10.0;
         [_subToggleBtn addTarget:self action:@selector(didTapSub) forControlEvents:UIControlEventTouchUpInside];
 
         _dubToggleBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        _dubToggleBtn.translatesAutoresizingMaskIntoConstraints = NO;
         [_dubToggleBtn setTitle:@"🔊" forState:UIControlStateNormal];
         _dubToggleBtn.titleLabel.font = [UIFont systemFontOfSize:12.0];
         _dubToggleBtn.layer.cornerRadius = 10.0;
@@ -963,29 +959,21 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
         dubLongPress.minimumPressDuration = 0.35;
         [_dubToggleBtn addGestureRecognizer:dubLongPress];
 
-        UIStackView *btnStack = [[UIStackView alloc] initWithArrangedSubviews:@[_subToggleBtn, _dubToggleBtn]];
-        btnStack.translatesAutoresizingMaskIntoConstraints = NO;
-        btnStack.axis = UILayoutConstraintAxisHorizontal;
-        btnStack.spacing = 6.0;
-        btnStack.distribution = UIStackViewDistributionFillEqually;
-
-        [_quickToolbar addSubview:btnStack];
+        [_quickToolbar addSubview:_subToggleBtn];
+        [_quickToolbar addSubview:_dubToggleBtn];
         [self addSubview:_quickToolbar];
 
         // Thanh trượt mini chỉnh âm lượng tiếng gốc (0% - 100%) ngay trên trình phát khi nhấn giữ nút 🔊
-        _volumePopup = [[UIView alloc] init];
-        _volumePopup.translatesAutoresizingMaskIntoConstraints = NO;
+        _volumePopup = [[UIView alloc] initWithFrame:CGRectZero];
         _volumePopup.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.90];
         _volumePopup.layer.cornerRadius = 12.0;
         _volumePopup.hidden = YES;
 
-        UILabel *iconLbl = [[UILabel alloc] init];
-        iconLbl.translatesAutoresizingMaskIntoConstraints = NO;
-        iconLbl.text = @"🔉";
-        iconLbl.font = [UIFont systemFontOfSize:13.0];
+        _volumeIconLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _volumeIconLabel.text = @"🔉";
+        _volumeIconLabel.font = [UIFont systemFontOfSize:13.0];
 
-        _volumeSlider = [[UISlider alloc] init];
-        _volumeSlider.translatesAutoresizingMaskIntoConstraints = NO;
+        _volumeSlider = [[UISlider alloc] initWithFrame:CGRectZero];
         _volumeSlider.minimumValue = 0.0f;
         _volumeSlider.maximumValue = 100.0f;
         _volumeSlider.continuous = YES;
@@ -993,59 +981,15 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
         _volumeSlider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.25];
         [_volumeSlider addTarget:self action:@selector(volumeSliderChanged:) forControlEvents:UIControlEventValueChanged];
 
-        _volumePercentLabel = [[UILabel alloc] init];
-        _volumePercentLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        _volumePercentLabel = [[UILabel alloc] initWithFrame:CGRectZero];
         _volumePercentLabel.textColor = [UIColor whiteColor];
         _volumePercentLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightBold];
         _volumePercentLabel.textAlignment = NSTextAlignmentRight;
 
-        [_volumePopup addSubview:iconLbl];
+        [_volumePopup addSubview:_volumeIconLabel];
         [_volumePopup addSubview:_volumeSlider];
         [_volumePopup addSubview:_volumePercentLabel];
         [self addSubview:_volumePopup];
-
-        _bottomConstraint = [_pillBox.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:_customBottomOffset];
-        _centerXConstraint = [_pillBox.centerXAnchor constraintEqualToAnchor:self.centerXAnchor constant:_customCenterXOffset];
-
-        [NSLayoutConstraint activateConstraints:@[
-            [stack.topAnchor constraintEqualToAnchor:_pillBox.topAnchor constant:6.0],
-            [stack.bottomAnchor constraintEqualToAnchor:_pillBox.bottomAnchor constant:-6.0],
-            [stack.leadingAnchor constraintEqualToAnchor:_pillBox.leadingAnchor constant:12.0],
-            [stack.trailingAnchor constraintEqualToAnchor:_pillBox.trailingAnchor constant:-12.0],
-
-            _bottomConstraint,
-            _centerXConstraint,
-            [_pillBox.widthAnchor constraintLessThanOrEqualToAnchor:self.widthAnchor multiplier:0.88],
-
-            // Đặt thanh nút [VI] [🔊] ngay bên dưới cụm nút CC và Cài đặt ở góc trên bên phải
-            [_quickToolbar.topAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.topAnchor constant:50.0],
-            [_quickToolbar.trailingAnchor constraintEqualToAnchor:self.safeAreaLayoutGuide.trailingAnchor constant:-12.0],
-            [_quickToolbar.heightAnchor constraintEqualToConstant:28.0],
-
-            [btnStack.topAnchor constraintEqualToAnchor:_quickToolbar.topAnchor constant:3.0],
-            [btnStack.bottomAnchor constraintEqualToAnchor:_quickToolbar.bottomAnchor constant:-3.0],
-            [btnStack.leadingAnchor constraintEqualToAnchor:_quickToolbar.leadingAnchor constant:5.0],
-            [btnStack.trailingAnchor constraintEqualToAnchor:_quickToolbar.trailingAnchor constant:-5.0],
-            [_subToggleBtn.widthAnchor constraintEqualToConstant:36.0],
-            [_dubToggleBtn.widthAnchor constraintEqualToConstant:36.0],
-
-            [_volumePopup.topAnchor constraintEqualToAnchor:_quickToolbar.bottomAnchor constant:8.0],
-            [_volumePopup.trailingAnchor constraintEqualToAnchor:_quickToolbar.trailingAnchor],
-            [_volumePopup.widthAnchor constraintEqualToConstant:220.0],
-            [_volumePopup.heightAnchor constraintEqualToConstant:40.0],
-
-            [iconLbl.leadingAnchor constraintEqualToAnchor:_volumePopup.leadingAnchor constant:10.0],
-            [iconLbl.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
-            [iconLbl.widthAnchor constraintEqualToConstant:20.0],
-
-            [_volumeSlider.leadingAnchor constraintEqualToAnchor:iconLbl.trailingAnchor constant:6.0],
-            [_volumeSlider.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
-
-            [_volumePercentLabel.leadingAnchor constraintEqualToAnchor:_volumeSlider.trailingAnchor constant:6.0],
-            [_volumePercentLabel.trailingAnchor constraintEqualToAnchor:_volumePopup.trailingAnchor constant:-10.0],
-            [_volumePercentLabel.centerYAnchor constraintEqualToAnchor:_volumePopup.centerYAnchor],
-            [_volumePercentLabel.widthAnchor constraintEqualToConstant:38.0],
-        ]];
 
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onControlsVisibility:) name:kViSubControlsNotification object:nil];
         [self refreshAppearance];
@@ -1057,32 +1001,101 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (void)layoutPillBoxFrame {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w <= 80.0 || h <= 80.0 || self.pillBox.hidden) return;
+
+    CGFloat maxPillW = floor(w * 0.88);
+    CGFloat maxTextW = MAX(80.0, maxPillW - 24.0);
+
+    CGSize viSize = CGSizeZero;
+    if (self.viLabel.text.length > 0) {
+        viSize = [self.viLabel sizeThatFits:CGSizeMake(maxTextW, CGFLOAT_MAX)];
+        viSize.width = MIN(maxTextW, ceil(viSize.width));
+        viSize.height = ceil(viSize.height);
+    }
+
+    CGSize enSize = CGSizeZero;
+    if (!self.enLabel.hidden && self.enLabel.text.length > 0) {
+        enSize = [self.enLabel sizeThatFits:CGSizeMake(maxTextW, CGFLOAT_MAX)];
+        enSize.width = MIN(maxTextW, ceil(enSize.width));
+        enSize.height = ceil(enSize.height);
+    }
+
+    CGFloat contentW = MAX(viSize.width, enSize.width);
+    CGFloat pillW = MIN(maxPillW, MAX(40.0, contentW + 24.0));
+    CGFloat gap = (viSize.height > 0.0 && enSize.height > 0.0) ? 3.0 : 0.0;
+    CGFloat pillH = 6.0 + viSize.height + gap + enSize.height + 6.0;
+
+    CGFloat minBottom = -(h - pillH - 16.0);
+    if (minBottom > -10.0) minBottom = -10.0;
+    CGFloat clampedBottom = MIN(-10.0, MAX(minBottom, self.customBottomOffset));
+    CGFloat maxCenterX = w * 0.35;
+    CGFloat clampedCenterX = MIN(maxCenterX, MAX(-maxCenterX, self.customCenterXOffset));
+
+    CGFloat pillX = floor((w - pillW) * 0.5 + clampedCenterX);
+    pillX = MAX(8.0, MIN(w - pillW - 8.0, pillX));
+    CGFloat pillY = floor(h + clampedBottom - pillH);
+    pillY = MAX(8.0, MIN(h - pillH - 8.0, pillY));
+
+    CGRect pillFrame = CGRectMake(pillX, pillY, pillW, pillH);
+    if (!CGRectEqualToRect(self.pillBox.frame, pillFrame)) {
+        self.pillBox.frame = pillFrame;
+    }
+
+    CGFloat curY = 6.0;
+    if (viSize.height > 0.0) {
+        CGRect vf = CGRectMake(12.0, curY, pillW - 24.0, viSize.height);
+        if (!CGRectEqualToRect(self.viLabel.frame, vf)) {
+            self.viLabel.frame = vf;
+        }
+        curY += viSize.height + gap;
+    } else if (!CGRectIsEmpty(self.viLabel.frame)) {
+        self.viLabel.frame = CGRectZero;
+    }
+
+    if (enSize.height > 0.0) {
+        CGRect ef = CGRectMake(12.0, curY, pillW - 24.0, enSize.height);
+        if (!CGRectEqualToRect(self.enLabel.frame, ef)) {
+            self.enLabel.frame = ef;
+        }
+    } else if (!CGRectIsEmpty(self.enLabel.frame)) {
+        self.enLabel.frame = CGRectZero;
+    }
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (self.bounds.size.height > 80.0 && self.bounds.size.width > 80.0) {
-        CGFloat maxLabelW = MAX(120.0, self.bounds.size.width * 0.88 - 24.0);
-        if (fabs(self.viLabel.preferredMaxLayoutWidth - maxLabelW) > 1.0) {
-            self.viLabel.preferredMaxLayoutWidth = maxLabelW;
-        }
-        if (fabs(self.enLabel.preferredMaxLayoutWidth - maxLabelW) > 1.0) {
-            self.enLabel.preferredMaxLayoutWidth = maxLabelW;
-        }
-        CGFloat minBottom = -(self.bounds.size.height - 80.0);
-        CGFloat clampedBottom = MIN(-10.0, MAX(minBottom, self.customBottomOffset));
-        CGFloat maxCenterX = self.bounds.size.width * 0.35;
-        CGFloat clampedCenterX = MIN(maxCenterX, MAX(-maxCenterX, self.customCenterXOffset));
-        BOOL needBottom = fabs(self.bottomConstraint.constant - clampedBottom) > 0.5;
-        BOOL needCenter = fabs(self.centerXConstraint.constant - clampedCenterX) > 0.5;
-        if (needBottom || needCenter) {
-            __weak typeof(self) weakSelf = self;
-            dispatch_async(dispatch_get_main_queue(), ^{
-                __strong typeof(weakSelf) s = weakSelf;
-                if (!s) return;
-                if (needBottom) s.bottomConstraint.constant = clampedBottom;
-                if (needCenter) s.centerXConstraint.constant = clampedCenterX;
-            });
-        }
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w <= 80.0 || h <= 80.0) return;
+
+    UIEdgeInsets safe = self.safeAreaInsets;
+    CGFloat toolbarW = 88.0; // 5 + 36 + 6 + 36 + 5
+    CGFloat toolbarH = 28.0;
+    CGFloat toolbarX = floor(w - safe.right - 12.0 - toolbarW);
+    CGFloat toolbarY = floor(safe.top + 50.0);
+    CGRect tbFrame = CGRectMake(toolbarX, toolbarY, toolbarW, toolbarH);
+    if (!CGRectEqualToRect(self.quickToolbar.frame, tbFrame)) {
+        self.quickToolbar.frame = tbFrame;
     }
+    CGRect subFrame = CGRectMake(5.0, 3.0, 36.0, 22.0);
+    CGRect dubFrame = CGRectMake(47.0, 3.0, 36.0, 22.0);
+    if (!CGRectEqualToRect(self.subToggleBtn.frame, subFrame)) self.subToggleBtn.frame = subFrame;
+    if (!CGRectEqualToRect(self.dubToggleBtn.frame, dubFrame)) self.dubToggleBtn.frame = dubFrame;
+
+    CGFloat popW = 220.0;
+    CGFloat popH = 40.0;
+    CGRect popFrame = CGRectMake(CGRectGetMaxX(tbFrame) - popW, CGRectGetMaxY(tbFrame) + 8.0, popW, popH);
+    if (!CGRectEqualToRect(self.volumePopup.frame, popFrame)) {
+        self.volumePopup.frame = popFrame;
+    }
+    self.volumeIconLabel.frame = CGRectMake(10.0, 10.0, 20.0, 20.0);
+    self.volumePercentLabel.frame = CGRectMake(popW - 48.0, 10.0, 38.0, 20.0);
+    self.volumeSlider.frame = CGRectMake(36.0, 5.0, popW - 36.0 - 54.0, 30.0);
+
+    [self layoutPillBoxFrame];
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -1113,12 +1126,15 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 - (void)onControlsVisibility:(NSNotification *)note {
     if (!self.window) return;
     BOOL visible = [note.object boolValue];
+    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!visible && self.volumeSlider.isTracking) return;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.window) return;
+        if (!visible && s.volumeSlider.isTracking) return;
         [UIView animateWithDuration:0.2 animations:^{
-            self.quickToolbar.alpha = visible ? 1.0 : 0.0;
+            s.quickToolbar.alpha = visible ? 1.0 : 0.0;
             if (!visible) {
-                self.volumePopup.hidden = YES;
+                s.volumePopup.hidden = YES;
             }
         }];
     });
@@ -1131,8 +1147,7 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     CGFloat minBottom = (self.bounds.size.height > 100.0) ? -(self.bounds.size.height - 80.0) : -220.0;
     self.customCenterXOffset = MIN(maxCenterX, MAX(-maxCenterX, self.customCenterXOffset + delta.x));
     self.customBottomOffset = MIN(-10.0, MAX(MAX(-220.0, minBottom), self.customBottomOffset + delta.y));
-    self.centerXConstraint.constant = self.customCenterXOffset;
-    self.bottomConstraint.constant = self.customBottomOffset;
+    [self layoutPillBoxFrame];
 }
 
 - (void)didTapSub {
@@ -1202,6 +1217,8 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
 
     if (!subOn && !dubOn) {
         self.pillBox.hidden = YES;
+    } else {
+        [self layoutPillBoxFrame];
     }
 }
 
@@ -1212,6 +1229,7 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     self.enLabel.text = @"";
     self.enLabel.hidden = YES;
     self.pillBox.hidden = NO;
+    [self layoutPillBoxFrame];
 
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -1239,18 +1257,26 @@ static __weak ViSubOverlayView *gActiveViSubOverlay = nil;
     self.statusToken += 1;
     NSString *nextVi = viText ?: @"";
     NSString *nextEn = enText ?: @"";
+    BOOL changed = NO;
     if (![self.viLabel.text isEqualToString:nextVi]) {
         self.viLabel.text = nextVi;
+        changed = YES;
     }
     if (![self.enLabel.text isEqualToString:nextEn]) {
         self.enLabel.text = nextEn;
+        changed = YES;
     }
     BOOL hideEn = !ViSubBool(kPrefBilingual) || !nextEn.length;
     if (self.enLabel.hidden != hideEn) {
         self.enLabel.hidden = hideEn;
+        changed = YES;
     }
     if (self.pillBox.hidden) {
         self.pillBox.hidden = NO;
+        changed = YES;
+    }
+    if (changed) {
+        [self layoutPillBoxFrame];
     }
 }
 
@@ -1299,6 +1325,9 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 @property (nonatomic, assign) NSTimeInterval lastVideoTime;
 @property (nonatomic, copy) NSString *lastLiveEnText;
 @property (nonatomic, assign) NSTimeInterval lastLiveCaptionTime;
+@property (nonatomic, assign) NSTimeInterval lastCaptionSearchWallTime;
+@property (nonatomic, assign) NSTimeInterval lastLivePollWallTime;
+@property (nonatomic, assign) NSTimeInterval lastHandledCaptionWallTime;
 
 @property (nonatomic, assign) BOOL isFetchingTrack;
 @property (nonatomic, assign) NSInteger trackFetchAttempts;
@@ -1423,8 +1452,10 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 
     ViSubOverlayView *existing = (ViSubOverlayView *)[target viewWithTag:ViSubOverlayTag];
     if (!existing) {
-        existing = [[ViSubOverlayView alloc] initWithFrame:CGRectZero];
+        existing = [[ViSubOverlayView alloc] initWithFrame:target.bounds];
         existing.tag = ViSubOverlayTag;
+        existing.translatesAutoresizingMaskIntoConstraints = YES;
+        existing.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         __weak typeof(self) weakSelf = self;
         existing.onToggleSub = ^{
             BOOL next = !ViSubBool(kPrefSubEnabled);
@@ -1470,15 +1501,14 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
             [weakSelf updateClipAudioVolumeState];
         };
         [target addSubview:existing];
-        [NSLayoutConstraint activateConstraints:@[
-            [existing.topAnchor constraintEqualToAnchor:target.topAnchor],
-            [existing.bottomAnchor constraintEqualToAnchor:target.bottomAnchor],
-            [existing.leadingAnchor constraintEqualToAnchor:target.leadingAnchor],
-            [existing.trailingAnchor constraintEqualToAnchor:target.trailingAnchor],
-        ]];
         [existing refreshAppearance];
-    } else if (target.subviews.lastObject != existing) {
-        [target bringSubviewToFront:existing];
+    } else {
+        if (!CGRectEqualToRect(existing.frame, target.bounds)) {
+            existing.frame = target.bounds;
+        }
+        if (target.subviews.lastObject != existing) {
+            [target bringSubviewToFront:existing];
+        }
     }
     self.overlayView = existing;
     gActiveViSubOverlay = existing;
@@ -1487,7 +1517,10 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 - (void)applyNativeCaptionVisibility {
     if (!self.nativeCaptionView) return;
     BOOL hide = (ViSubBool(kPrefSubEnabled) || ViSubBool(kPrefDubEnabled)) && ViSubBool(kPrefHideNative);
-    self.nativeCaptionView.alpha = hide ? 0.01 : 1.0;
+    CGFloat targetAlpha = hide ? 0.001 : 1.0;
+    if (fabs(self.nativeCaptionView.alpha - targetAlpha) > 0.002) {
+        self.nativeCaptionView.alpha = targetAlpha;
+    }
 }
 
 - (void)attachToPlayerVC:(YTPlayerViewController *)playerVC {
@@ -1732,8 +1765,9 @@ static BOOL ViSubIsConfirmedWatchPlayer(YTPlayerViewController *vc) {
 
 #pragma mark - Live Caption Fallback (Khi video dùng pot token)
 
-static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *outArr) {
-    if (!view || view.hidden) return;
+static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *outArr, NSInteger depth, NSInteger *visitBudget) {
+    if (!view || view.hidden || depth > 8 || !visitBudget || *visitBudget <= 0) return;
+    (*visitBudget)--;
     if ([view isKindOfClass:[UILabel class]]) {
         NSString *t = ((UILabel *)view).text;
         if (t.length) [outArr addObject:t];
@@ -1741,21 +1775,28 @@ static void ViSubCollectLabelsText(UIView *view, NSMutableArray<NSString *> *out
         NSString *t = ((UITextView *)view).text;
         if (t.length) [outArr addObject:t];
     }
-    NSArray<UIView *> *snapshot = [view.subviews copy];
+    NSArray<UIView *> *subviews = view.subviews;
+    if (!subviews.count) return;
+    NSArray<UIView *> *snapshot = [subviews copy];
     for (UIView *sub in snapshot) {
-        ViSubCollectLabelsText(sub, outArr);
+        if (*visitBudget <= 0) break;
+        ViSubCollectLabelsText(sub, outArr, depth + 1, visitBudget);
     }
 }
 
-static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
-    if (!root) return nil;
+static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root, NSInteger depth, NSInteger *visitBudget) {
+    if (!root || depth > 12 || !visitBudget || *visitBudget <= 0) return nil;
+    (*visitBudget)--;
     NSString *cls = NSStringFromClass([root class]);
     if ([cls containsString:@"CaptionView"] && ![cls isEqualToString:@"ViSubOverlayView"]) {
         return root;
     }
-    NSArray<UIView *> *snapshot = [root.subviews copy];
+    NSArray<UIView *> *subviews = root.subviews;
+    if (!subviews.count) return nil;
+    NSArray<UIView *> *snapshot = [subviews copy];
     for (UIView *sub in snapshot) {
-        UIView *found = ViSubFindCaptionViewRecursive(sub);
+        if (*visitBudget <= 0) break;
+        UIView *found = ViSubFindCaptionViewRecursive(sub, depth + 1, visitBudget);
         if (found) return found;
     }
     return nil;
@@ -1786,8 +1827,15 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
     if (self.currentCues.count > 0) return;
     if (!ViSubBool(kPrefSubEnabled) && !ViSubBool(kPrefDubEnabled)) return;
 
+    NSTimeInterval nowWall = CACurrentMediaTime();
+    if (self.lastHandledCaptionWallTime > 0 && (nowWall - self.lastHandledCaptionWallTime) < 0.05) {
+        return;
+    }
+    self.lastHandledCaptionWallTime = nowWall;
+
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    ViSubCollectLabelsText(captionView, lines);
+    NSInteger budget = 80;
+    ViSubCollectLabelsText(captionView, lines, 0, &budget);
     NSString *rawEn = ViSubDecodeEntities([lines componentsJoinedByString:@" "]);
     NSString *enText = ViSubStripArrowsAndMusicTags(rawEn);
 
@@ -1803,7 +1851,6 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
 
     if ([enText isEqualToString:self.lastLiveEnText]) return;
 
-    NSTimeInterval nowWall = CACurrentMediaTime();
     if (self.lastLiveCaptionTime > 0 && self.lastLiveEnText.length) {
         NSTimeInterval elapsed = nowWall - self.lastLiveCaptionTime;
         if (elapsed >= 0.4 && elapsed <= 8.0) {
@@ -1905,10 +1952,14 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root) {
                 [self loadSubtitlesForPlayerVC:self.activePlayerVC];
             }
         }
-        if (!self.nativeCaptionView && self.activePlayerVC.isViewLoaded) {
-            self.nativeCaptionView = ViSubFindCaptionViewRecursive(self.activePlayerVC.view);
+        NSTimeInterval nowWall = CACurrentMediaTime();
+        if (!self.nativeCaptionView && self.activePlayerVC.isViewLoaded && (nowWall - self.lastCaptionSearchWallTime) >= 0.45) {
+            self.lastCaptionSearchWallTime = nowWall;
+            NSInteger findBudget = 160;
+            self.nativeCaptionView = ViSubFindCaptionViewRecursive(self.activePlayerVC.view, 0, &findBudget);
         }
-        if (self.nativeCaptionView) {
+        if (self.nativeCaptionView && (nowWall - self.lastLivePollWallTime) >= 0.12) {
+            self.lastLivePollWallTime = nowWall;
             [self handleLiveCaptionView:self.nativeCaptionView];
         }
         return;
@@ -2223,14 +2274,19 @@ static NSString *ViSubDescExtractNodeText(UIView *view) {
     if (buf.length == 0) {
         id node = ViSubDescSafeValue(view, @"keepalive_node");
         if (node) {
-            id attr = ViSubDescSafeValue(node, @"attributedText");
+            id attr = ViSubDescSafeValue(node, @"attributedText") ?: ViSubDescSafeValue(node, @"attributedString");
             if (!attr) {
                 id curNode = ViSubDescSafeValue(node, @"currentTextNode");
-                attr = ViSubDescSafeValue(curNode, @"attributedText");
+                if (curNode) {
+                    attr = ViSubDescSafeValue(curNode, @"attributedText") ?: ViSubDescSafeValue(curNode, @"attributedString");
+                }
             }
             if ([attr isKindOfClass:[NSAttributedString class]]) {
                 NSString *s = ((NSAttributedString *)attr).string;
                 if (s.length) [buf appendString:s];
+            } else {
+                NSString *nodeA11y = ViSubDescSafeString(node, @"accessibilityLabel");
+                if (nodeA11y.length) [buf appendString:nodeA11y];
             }
         }
     }
@@ -2413,15 +2469,20 @@ static void ViSubDescCollectDirectColorsInSubtree(UIView *root,
                                                   BOOL isDark,
                                                   UIColor **bestColor,
                                                   CGFloat *bestSat,
-                                                  NSInteger depth) {
-    if (!root || root.hidden || root.alpha < 0.05 || depth > 5) return;
+                                                  NSInteger depth,
+                                                  NSInteger *visitBudget) {
+    if (!root || root.hidden || root.alpha < 0.05 || depth > 5 || !visitBudget || *visitBudget <= 0) return;
     if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
+    (*visitBudget)--;
 
     UIColor *col = ViSubDescResolvedViewColor(root);
     ViSubDescConsiderCandidateColor(col, isDark, bestColor, bestSat);
 
-    for (UIView *sub in [root.subviews copy]) {
-        ViSubDescCollectDirectColorsInSubtree(sub, isDark, bestColor, bestSat, depth + 1);
+    NSArray<UIView *> *subviews = root.subviews;
+    if (!subviews.count) return;
+    for (UIView *sub in [subviews copy]) {
+        if (*visitBudget <= 0) break;
+        ViSubDescCollectDirectColorsInSubtree(sub, isDark, bestColor, bestSat, depth + 1, visitBudget);
     }
 }
 
@@ -2430,9 +2491,11 @@ static void ViSubDescCollectStatsPills(UIView *root,
                                        UIView *headerView,
                                        CGFloat panelW,
                                        NSMutableArray<UIView *> *pills,
-                                       NSInteger depth) {
-    if (!root || root == headerView || root.hidden || root.alpha < 0.05 || depth > 16) return;
+                                       NSInteger depth,
+                                       NSInteger *visitBudget) {
+    if (!root || root == headerView || root.hidden || root.alpha < 0.05 || depth > 14 || !visitBudget || *visitBudget <= 0) return;
     if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
+    (*visitBudget)--;
 
     NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
     BOOL isStatLabel = ([norm containsString:@"lượt thích"] ||
@@ -2458,8 +2521,11 @@ static void ViSubDescCollectStatsPills(UIView *root,
         }
     }
 
-    for (UIView *sub in [root.subviews copy]) {
-        ViSubDescCollectStatsPills(sub, headerView, panelW, pills, depth + 1);
+    NSArray<UIView *> *subviews = root.subviews;
+    if (!subviews.count) return;
+    for (UIView *sub in [subviews copy]) {
+        if (*visitBudget <= 0) break;
+        ViSubDescCollectStatsPills(sub, headerView, panelW, pills, depth + 1, visitBudget);
     }
 }
 
@@ -2483,7 +2549,8 @@ static NSDictionary *ViSubDescMeasureStatsBounds(YTEngagementPanelView *panel) {
     }
 
     NSMutableArray<UIView *> *pills = [NSMutableArray array];
-    ViSubDescCollectStatsPills(panel, panel.headerView, panelW, pills, 0);
+    NSInteger statsBudget = 320;
+    ViSubDescCollectStatsPills(panel, panel.headerView, panelW, pills, 0, &statsBudget);
 
     CGFloat minX = CGFLOAT_MAX;
     CGFloat maxX = -CGFLOAT_MAX;
@@ -2536,9 +2603,11 @@ static UIColor *ViSubDescSampleClipAmbientColor(YTEngagementPanelView *panel,
 
     // 1) Ưu tiên lấy màu trực tiếp từ 3 ô thống kê (Lượt thích / Lượt xem / Ngày đăng) để đồng màu hoàn toàn
     NSMutableArray<UIView *> *pills = [NSMutableArray array];
-    ViSubDescCollectStatsPills(panel, panel.headerView, panel.bounds.size.width, pills, 0);
+    NSInteger statsBudget = 320;
+    ViSubDescCollectStatsPills(panel, panel.headerView, panel.bounds.size.width, pills, 0, &statsBudget);
     for (UIView *pill in pills) {
-        ViSubDescCollectDirectColorsInSubtree(pill, isDark, &bestColor, &bestSat, 0);
+        NSInteger colorBudget = 80;
+        ViSubDescCollectDirectColorsInSubtree(pill, isDark, &bestColor, &bestSat, 0, &colorBudget);
         if (bestSat < 0.02) {
             CGFloat pw = pill.bounds.size.width;
             CGFloat ph = pill.bounds.size.height;
@@ -2559,7 +2628,8 @@ static UIColor *ViSubDescSampleClipAmbientColor(YTEngagementPanelView *panel,
 
     // 2) Fallback: lấy từ hostView nếu không tìm thấy 3 ô thống kê
     if (hostView) {
-        ViSubDescCollectDirectColorsInSubtree(hostView, isDark, &bestColor, &bestSat, 0);
+        NSInteger hostBudget = 100;
+        ViSubDescCollectDirectColorsInSubtree(hostView, isDark, &bestColor, &bestSat, 0, &hostBudget);
         if (bestColor && bestSat >= 0.02) {
             return bestColor;
         }
@@ -3066,9 +3136,10 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
 
 #pragma mark - Quét & Tìm trọn ô mô tả (Sản phẩm + Mô tả)
 
-static BOOL ViSubDescSubtreeHasForbidden(UIView *root, NSInteger depth) {
-    if (!root || root.hidden || root.alpha < 0.01 || depth > 14) return NO;
+static BOOL ViSubDescSubtreeHasForbidden(UIView *root, NSInteger depth, NSInteger *visitBudget) {
+    if (!root || root.hidden || root.alpha < 0.01 || depth > 12 || !visitBudget || *visitBudget <= 0) return NO;
     if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return NO;
+    (*visitBudget)--;
 
     NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
     if (norm.length) {
@@ -3092,8 +3163,11 @@ static BOOL ViSubDescSubtreeHasForbidden(UIView *root, NSInteger depth) {
         }
     }
 
-    for (UIView *sub in [root.subviews copy]) {
-        if (ViSubDescSubtreeHasForbidden(sub, depth + 1)) return YES;
+    NSArray<UIView *> *subviews = root.subviews;
+    if (!subviews.count) return NO;
+    for (UIView *sub in [subviews copy]) {
+        if (*visitBudget <= 0) break;
+        if (ViSubDescSubtreeHasForbidden(sub, depth + 1, visitBudget)) return YES;
     }
     return NO;
 }
@@ -3128,9 +3202,11 @@ static void ViSubDescCollectLeafGroups(UIView *root,
                                        NSString *descPrefix2,
                                        NSMutableArray<UIView *> *shoppingLeaves,
                                        NSMutableArray<UIView *> *descLeaves,
-                                       NSInteger depth) {
-    if (!root || root == headerView || root.hidden || root.alpha < 0.01 || depth > 18) return;
+                                       NSInteger depth,
+                                       NSInteger *visitBudget) {
+    if (!root || root == headerView || root.hidden || root.alpha < 0.01 || depth > 14 || !visitBudget || *visitBudget <= 0) return;
     if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
+    (*visitBudget)--;
 
     NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
     if (ViSubDescIsShoppingText(norm)) {
@@ -3140,8 +3216,11 @@ static void ViSubDescCollectLeafGroups(UIView *root,
         [descLeaves addObject:root];
     }
 
-    for (UIView *sub in [root.subviews copy]) {
-        ViSubDescCollectLeafGroups(sub, headerView, descPrefix1, descPrefix2, shoppingLeaves, descLeaves, depth + 1);
+    NSArray<UIView *> *subviews = root.subviews;
+    if (!subviews.count) return;
+    for (UIView *sub in [subviews copy]) {
+        if (*visitBudget <= 0) break;
+        ViSubDescCollectLeafGroups(sub, headerView, descPrefix1, descPrefix2, shoppingLeaves, descLeaves, depth + 1, visitBudget);
     }
 }
 
@@ -3168,7 +3247,8 @@ static UIView *ViSubDescFindHighestCard(UIView *leaf, YTEngagementPanelView *pan
         CGFloat w = cur.bounds.size.width;
         CGFloat h = cur.bounds.size.height;
         if (h > panelH * 0.85) break;
-        if (ViSubDescSubtreeHasForbidden(cur, 0)) break;
+        NSInteger fbBudget = 180;
+        if (ViSubDescSubtreeHasForbidden(cur, 0, &fbBudget)) break;
 
         if (w >= panelW * 0.65 && h >= 44.0) {
             highestValid = cur;
@@ -3225,8 +3305,9 @@ static UIView *ViSubDescFindCommonValidAncestor(UIView *a, UIView *b, YTEngageme
     while (cur && cur != panel) {
         if ([cur isKindOfClass:[UIScrollView class]]) break;
         if ([ancestorsA containsObject:cur]) {
+            NSInteger fbBudget = 180;
             if (cur.bounds.size.height <= panel.bounds.size.height * 0.85 &&
-                !ViSubDescSubtreeHasForbidden(cur, 0)) {
+                !ViSubDescSubtreeHasForbidden(cur, 0, &fbBudget)) {
                 return cur;
             }
             return nil;
@@ -3254,7 +3335,8 @@ static NSDictionary *ViSubDescLocateTargetPlacement(YTEngagementPanelView *panel
 
     NSMutableArray<UIView *> *shoppingLeaves = [NSMutableArray array];
     NSMutableArray<UIView *> *descLeaves = [NSMutableArray array];
-    ViSubDescCollectLeafGroups(panel, panel.headerView, prefix1, prefix2, shoppingLeaves, descLeaves, 0);
+    NSInteger collectBudget = 360;
+    ViSubDescCollectLeafGroups(panel, panel.headerView, prefix1, prefix2, shoppingLeaves, descLeaves, 0, &collectBudget);
 
     UIView *bestShopCard = nil;
     CGFloat bestShopArea = 0.0;
@@ -3362,7 +3444,8 @@ static UIView *ViSubDescFindOriginalOuterCard(UIView *hostView,
         if ([cur isKindOfClass:[UICollectionViewCell class]]) break;
         if ([NSStringFromClass([cur class]) containsString:@"ContentView"]) break;
         if (cur.bounds.size.height > panel.bounds.size.height * 0.45) break;
-        if (cur != hostView && ViSubDescSubtreeHasForbidden(cur, 0)) break;
+        NSInteger fbBudget = 160;
+        if (cur != hostView && ViSubDescSubtreeHasForbidden(cur, 0, &fbBudget)) break;
 
         if (cur.bounds.size.width >= panel.bounds.size.width * 0.72 &&
             cur.bounds.size.height >= 44.0) {
@@ -3544,22 +3627,17 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 - (void)layoutSubviews {
     %orig;
-    ViSubUpdateShortsHeaderTransform(self);
-}
-
-- (void)setFrame:(CGRect)frame {
-    %orig;
-    ViSubUpdateShortsHeaderTransform(self);
-}
-
-- (void)setCenter:(CGPoint)center {
-    %orig;
-    ViSubUpdateShortsHeaderTransform(self);
+    if ([objc_getAssociatedObject(self, kViSubShortsGuardKey) boolValue]) return;
+    objc_setAssociatedObject(self, kViSubShortsGuardKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    @try {
+        ViSubUpdateShortsHeaderTransform(self);
+    } @finally {
+        objc_setAssociatedObject(self, kViSubShortsGuardKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
 }
 
 - (void)didMoveToWindow {
     %orig;
-    ViSubUpdateShortsHeaderTransform(self);
     if (self.window) {
         __weak YTReelWatchHeaderView *weakHeader = self;
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -3613,11 +3691,23 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     if (!ViSubIsConfirmedWatchPlayer(self)) return;
 
     NSTimeInterval t = time ? time.time : 0.0;
+    NSTimeInterval nowWall = CACurrentMediaTime();
+    NSNumber *lastWallNum = objc_getAssociatedObject(self, kViSubLastTickWallKey);
+    NSNumber *lastTimeNum = objc_getAssociatedObject(self, kViSubLastTickVideoTimeKey);
+    if (lastWallNum && lastTimeNum && (nowWall - lastWallNum.doubleValue) < 0.08 && fabs(t - lastTimeNum.doubleValue) < 1.0) {
+        return;
+    }
+    objc_setAssociatedObject(self, kViSubLastTickWallKey, @(nowWall), OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(self, kViSubLastTickVideoTimeKey, @(t), OBJC_ASSOCIATION_RETAIN);
+
+    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
         ViSubManager *mgr = [ViSubManager shared];
-        NSString *vid = self.contentVideoID;
-        if (mgr.activePlayerVC != self || (vid.length && ![vid isEqualToString:mgr.currentVideoID])) {
-            [mgr attachToPlayerVC:self];
+        NSString *vid = s.contentVideoID;
+        if (mgr.activePlayerVC != s || (vid.length && ![vid isEqualToString:mgr.currentVideoID])) {
+            [mgr attachToPlayerVC:s];
         }
         [mgr onVideoTimeChanged:t];
     });
@@ -3628,11 +3718,23 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
     if (!ViSubIsConfirmedWatchPlayer(self)) return;
 
     NSTimeInterval t = time ? time.time : 0.0;
+    NSTimeInterval nowWall = CACurrentMediaTime();
+    NSNumber *lastWallNum = objc_getAssociatedObject(self, kViSubLastTickWallKey);
+    NSNumber *lastTimeNum = objc_getAssociatedObject(self, kViSubLastTickVideoTimeKey);
+    if (lastWallNum && lastTimeNum && (nowWall - lastWallNum.doubleValue) < 0.08 && fabs(t - lastTimeNum.doubleValue) < 1.0) {
+        return;
+    }
+    objc_setAssociatedObject(self, kViSubLastTickWallKey, @(nowWall), OBJC_ASSOCIATION_RETAIN);
+    objc_setAssociatedObject(self, kViSubLastTickVideoTimeKey, @(t), OBJC_ASSOCIATION_RETAIN);
+
+    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
         ViSubManager *mgr = [ViSubManager shared];
-        NSString *vid = self.contentVideoID;
-        if (mgr.activePlayerVC != self || (vid.length && ![vid isEqualToString:mgr.currentVideoID])) {
-            [mgr attachToPlayerVC:self];
+        NSString *vid = s.contentVideoID;
+        if (mgr.activePlayerVC != s || (vid.length && ![vid isEqualToString:mgr.currentVideoID])) {
+            [mgr attachToPlayerVC:s];
         }
         [mgr onVideoTimeChanged:t];
     });
@@ -3711,13 +3813,31 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
-    if (!ViSubBool(kPrefSubEnabled) && !ViSubBool(kPrefDubEnabled)) return;
+    BOOL subOn = ViSubBool(kPrefSubEnabled);
+    BOOL dubOn = ViSubBool(kPrefDubEnabled);
+    if (!subOn && !dubOn) return;
     YTPlayerViewController *activeVC = [ViSubManager shared].activePlayerVC;
     if (!activeVC || !activeVC.isViewLoaded || !activeVC.view.window) return;
     UIView *cv = [self respondsToSelector:@selector(captionView)] ? [self captionView] : self.view;
     if (!cv || !cv.window || ![cv isDescendantOfView:activeVC.view]) return;
+
+    // Ẩn ngay phụ đề gốc của YouTube nếu được bật (tránh nhấp nháy hoặc bị YouTube đặt lại alpha = 1.0)
+    if (ViSubBool(kPrefHideNative)) {
+        if (fabs(cv.alpha - 0.001) > 0.002) {
+            cv.alpha = 0.001;
+        }
+    }
+
+    if ([objc_getAssociatedObject(self, kViSubCaptionPollPendingKey) boolValue]) return;
+    objc_setAssociatedObject(self, kViSubCaptionPollPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    __weak typeof(self) weakSelf = self;
     __weak UIView *weakCV = cv;
-    dispatch_async(dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.06 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) {
+            objc_setAssociatedObject(s, kViSubCaptionPollPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
         __strong UIView *strongCV = weakCV;
         if (!strongCV || !strongCV.window) return;
         [[ViSubManager shared] handleLiveCaptionView:strongCV];
@@ -3789,15 +3909,9 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     if (![self visub_desc_isDescriptionPanel]) return;
 
     if (self.window) {
+        objc_setAssociatedObject(self, kViSubDescScanAttemptsKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [self visub_desc_startScanTimer];
         [self visub_desc_scheduleScan];
-        __weak typeof(self) weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [weakSelf visub_desc_scanAndReplaceCard];
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.75 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [weakSelf visub_desc_scanAndReplaceCard];
-        });
     } else {
         [self visub_desc_stopScanTimer];
         [self visub_desc_hideDropdownAnimated:NO];
@@ -3809,7 +3923,20 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     %orig;
     if (![self visub_desc_isDescriptionPanel]) return;
 
-    [self visub_desc_scheduleScan];
+    CGFloat curW = self.bounds.size.width;
+    NSNumber *lastWNum = objc_getAssociatedObject(self, kViSubDescLastWidthKey);
+    BOOL widthChanged = (!lastWNum || fabs(lastWNum.doubleValue - curW) > 2.0);
+    if (widthChanged) {
+        objc_setAssociatedObject(self, kViSubDescLastWidthKey, @(curW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kViSubDescScanAttemptsKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    NSInteger attempts = [objc_getAssociatedObject(self, kViSubDescScanAttemptsKey) integerValue];
+    UIView *existingBtn = [self viewWithTag:kViSubDescButtonTag];
+    NSDictionary *cachedPalette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
+    if (widthChanged || (!existingBtn && attempts < 8) || (existingBtn && !cachedPalette && attempts < 8)) {
+        [self visub_desc_scheduleScan];
+    }
 
     // Cập nhật vị trí & chiều cao khung dropdown nếu xoay màn hình hoặc kéo panel
     ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
@@ -3817,8 +3944,13 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     if ([dropdown isKindOfClass:[ViSubDescDropdownView class]] && isOpen && dropdown.heightConstraint) {
         CGFloat topY = ViSubDescHeaderBottomY(self);
         NSLayoutConstraint *topConstraint = objc_getAssociatedObject(self, kViSubDescDropdownTopConstraintKey);
-        if (topConstraint) topConstraint.constant = topY;
-        dropdown.heightConstraint.constant = MAX(180.0, self.bounds.size.height - topY);
+        if (topConstraint && fabs(topConstraint.constant - topY) > 0.5) {
+            topConstraint.constant = topY;
+        }
+        CGFloat targetDropH = MAX(180.0, self.bounds.size.height - topY);
+        if (fabs(dropdown.heightConstraint.constant - targetDropH) > 0.5) {
+            dropdown.heightConstraint.constant = targetDropH;
+        }
     }
 }
 
@@ -3838,10 +3970,18 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 - (void)visub_desc_startScanTimer {
     [self visub_desc_stopScanTimer];
     __weak typeof(self) weakSelf = self;
-    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.85 repeats:YES block:^(NSTimer * _Nonnull t) {
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.90 repeats:YES block:^(NSTimer * _Nonnull t) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || !s.window || ![s visub_desc_isDescriptionPanel]) {
             [t invalidate];
+            return;
+        }
+        NSInteger attempts = [objc_getAssociatedObject(s, kViSubDescScanAttemptsKey) integerValue];
+        UIView *existingBtn = [s viewWithTag:kViSubDescButtonTag];
+        NSDictionary *cachedPalette = objc_getAssociatedObject(s, kViSubDescCurrentPaletteKey);
+        if ((existingBtn && existingBtn.window == s.window && cachedPalette) || attempts >= 8) {
+            [t invalidate];
+            objc_setAssociatedObject(s, kViSubDescScanTimerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
         [s visub_desc_scanAndReplaceCard];
@@ -3863,7 +4003,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     if ([objc_getAssociatedObject(self, kViSubDescScanPendingKey) boolValue]) return;
     objc_setAssociatedObject(self, kViSubDescScanPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         objc_setAssociatedObject(s, kViSubDescScanPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3873,6 +4013,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 
 %new
 - (void)visub_desc_scanAndReplaceCard {
+    @autoreleasepool {
     if (!self.window || ![self visub_desc_isDescriptionPanel]) return;
 
     NSDictionary<NSString *, NSString *> *info = ViSubDescFetchClipInfo(self);
@@ -3882,9 +4023,11 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     if (videoChanged) {
         [self visub_desc_hideDropdownAnimated:NO];
         ViSubDescRestoreHiddenCards(self);
-        // Đổi sang clip mới -> reset màu để lấy đúng màu ambient của clip mới
+        // Đổi sang clip mới -> reset màu và bộ đếm để quét đúng clip mới
         objc_setAssociatedObject(self, kViSubDescSampledColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(self, kViSubDescCurrentPaletteKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, kViSubDescScanAttemptsKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [self visub_desc_startScanTimer];
     }
     if (vid.length) {
         objc_setAssociatedObject(self, kViSubDescLastVideoIDKey, vid, OBJC_ASSOCIATION_COPY_NONATOMIC);
@@ -3894,8 +4037,16 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     UIView *existingBtn = [self viewWithTag:kViSubDescButtonTag];
     NSDictionary<NSString *, UIColor *> *cachedPalette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
     if (!videoChanged && [existingBtn isKindOfClass:[ViSubDescButtonCard class]] && existingBtn.window == self.window && cachedPalette) {
+        [self visub_desc_stopScanTimer];
         return;
     }
+
+    NSInteger attempts = [objc_getAssociatedObject(self, kViSubDescScanAttemptsKey) integerValue];
+    if (attempts >= 8) {
+        [self visub_desc_stopScanTimer];
+        return;
+    }
+    objc_setAssociatedObject(self, kViSubDescScanAttemptsKey, @(attempts + 1), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     NSDictionary *placement = ViSubDescLocateTargetPlacement(self, info);
     UIView *hostView = nil;
@@ -4055,6 +4206,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 
     [btn applyCornerRadius:statsCornerRadius];
     [btn updateStateWithExpanded:isOpen];
+    }
 }
 
 %new

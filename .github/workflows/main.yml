@@ -46,10 +46,10 @@ on:
         default: false
 
       enable_demc:
-        description: "Integrate DontEatMyContent (Tránh tai thỏ iPhone 11 Pro Max)"
+        description: "Integrate DontEatMyContent (Tránh tai thỏ - tắt mặc định để tránh xung đột layout với YouTube mới)"
         type: boolean
         required: true
-        default: true
+        default: false
 
       enable_safari_ext:
         description: "Integrate Open in YouTube Safari Extension (Tắt để IPA nhẹ & tránh tốn App ID)"
