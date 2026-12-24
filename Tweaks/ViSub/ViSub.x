@@ -1820,7 +1820,7 @@ static UIView * _Nullable ViSubFindCaptionViewRecursive(UIView *root, NSInteger 
         return;
     }
     if (!captionView || ![captionView isKindOfClass:[UIView class]] || !captionView.window) return;
-    if (!self.activePlayerVC || !self.activePlayerVC.isViewLoaded || ![captionView isDescendantOfView:self.activePlayerVC.view]) return;
+    if (!self.activePlayerVC || !self.activePlayerVC.isViewLoaded || captionView.window != self.activePlayerVC.view.window) return;
     self.nativeCaptionView = captionView;
     [self applyNativeCaptionVisibility];
 
@@ -2258,39 +2258,17 @@ static NSString *ViSubDescExtractNodeText(UIView *view) {
     if (!view || view.hidden || view.alpha < 0.01) return @"";
     if (view.tag == kViSubDescButtonTag || view.tag == kViSubDescDropdownTag) return @"";
 
-    NSMutableString *buf = [NSMutableString string];
     if ([view isKindOfClass:[UILabel class]]) {
-        NSString *t = ((UILabel *)view).text;
-        if (t.length) [buf appendString:t];
-    } else if ([view isKindOfClass:[UITextView class]]) {
-        NSString *t = ((UITextView *)view).text;
-        if (t.length) [buf appendString:t];
+        return ((UILabel *)view).text ?: @"";
     }
-
-    if (buf.length == 0 && view.accessibilityLabel.length) {
-        [buf appendString:view.accessibilityLabel];
+    if ([view isKindOfClass:[UITextView class]]) {
+        return ((UITextView *)view).text ?: @"";
     }
-
-    if (buf.length == 0) {
-        id node = ViSubDescSafeValue(view, @"keepalive_node");
-        if (node) {
-            id attr = ViSubDescSafeValue(node, @"attributedText") ?: ViSubDescSafeValue(node, @"attributedString");
-            if (!attr) {
-                id curNode = ViSubDescSafeValue(node, @"currentTextNode");
-                if (curNode) {
-                    attr = ViSubDescSafeValue(curNode, @"attributedText") ?: ViSubDescSafeValue(curNode, @"attributedString");
-                }
-            }
-            if ([attr isKindOfClass:[NSAttributedString class]]) {
-                NSString *s = ((NSAttributedString *)attr).string;
-                if (s.length) [buf appendString:s];
-            } else {
-                NSString *nodeA11y = ViSubDescSafeString(node, @"accessibilityLabel");
-                if (nodeA11y.length) [buf appendString:nodeA11y];
-            }
-        }
+    // Chỉ đọc accessibilityLabel trên node lá; tuyệt đối không chạm container hay keepalive_node (tránh ép Texture/Yoga layout đồng bộ)
+    if (view.subviews.count <= 1 && view.accessibilityLabel.length) {
+        return view.accessibilityLabel;
     }
-    return buf;
+    return @"";
 }
 
 static YTPlayerViewController *ViSubDescResolvePlayerVC(YTEngagementPanelView *panel) {
@@ -2493,38 +2471,41 @@ static void ViSubDescCollectStatsPills(UIView *root,
                                        NSMutableArray<UIView *> *pills,
                                        NSInteger depth,
                                        NSInteger *visitBudget) {
-    if (!root || root == headerView || root.hidden || root.alpha < 0.05 || depth > 14 || !visitBudget || *visitBudget <= 0) return;
+    if (!root || root == headerView || root.hidden || root.alpha < 0.05 || depth > 14 || !visitBudget || *visitBudget <= 0 || pills.count >= 3) return;
     if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
     (*visitBudget)--;
 
-    NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
-    BOOL isStatLabel = ([norm containsString:@"lượt thích"] ||
-                        [norm containsString:@"lượt xem"] ||
-                        [norm isEqualToString:@"likes"] ||
-                        [norm isEqualToString:@"views"]);
-    if (isStatLabel) {
-        UIView *cur = root;
-        UIView *bestPill = nil;
-        while (cur && cur != headerView && ![cur isKindOfClass:[UIScrollView class]]) {
-            CGFloat w = cur.bounds.size.width;
-            CGFloat h = cur.bounds.size.height;
-            if (w >= 64.0 && w <= panelW * 0.55 && h >= 32.0 && h <= 120.0) {
-                bestPill = cur;
-                if (cur.layer.cornerRadius >= 4.0) break;
-            } else if (w > panelW * 0.55) {
-                break;
+    if (root.subviews.count <= 2) {
+        NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
+        BOOL isStatLabel = ([norm containsString:@"lượt thích"] ||
+                            [norm containsString:@"lượt xem"] ||
+                            [norm isEqualToString:@"likes"] ||
+                            [norm isEqualToString:@"views"]);
+        if (isStatLabel) {
+            UIView *cur = root;
+            UIView *bestPill = nil;
+            while (cur && cur != headerView && ![cur isKindOfClass:[UIScrollView class]]) {
+                CGFloat w = cur.bounds.size.width;
+                CGFloat h = cur.bounds.size.height;
+                if (w >= 64.0 && w <= panelW * 0.55 && h >= 32.0 && h <= 120.0) {
+                    bestPill = cur;
+                    if (cur.layer.cornerRadius >= 4.0) break;
+                } else if (w > panelW * 0.55) {
+                    break;
+                }
+                cur = cur.superview;
             }
-            cur = cur.superview;
-        }
-        if (bestPill && ![pills containsObject:bestPill]) {
-            [pills addObject:bestPill];
+            if (bestPill && ![pills containsObject:bestPill]) {
+                [pills addObject:bestPill];
+            }
         }
     }
 
+    if (pills.count >= 3) return;
     NSArray<UIView *> *subviews = root.subviews;
     if (!subviews.count) return;
     for (UIView *sub in [subviews copy]) {
-        if (*visitBudget <= 0) break;
+        if (*visitBudget <= 0 || pills.count >= 3) break;
         ViSubDescCollectStatsPills(sub, headerView, panelW, pills, depth + 1, visitBudget);
     }
 }
@@ -2735,28 +2716,26 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.translatesAutoresizingMaskIntoConstraints = YES;
+        self.autoresizingMask = UIViewAutoresizingNone;
         self.userInteractionEnabled = YES;
         self.layer.cornerRadius = 12.0;
-        self.layer.borderWidth = 0.0; // Bỏ viền dày để đồng bộ kiểu phẳng với 3 ô thống kê
+        self.layer.borderWidth = 0.0;
         self.clipsToBounds = YES;
         self.isAccessibilityElement = YES;
         self.accessibilityTraits = UIAccessibilityTraitButton;
         self.accessibilityLabel = @"Xem đầy đủ mô tả clip";
 
         _iconBox = [[UIView alloc] init];
-        _iconBox.translatesAutoresizingMaskIntoConstraints = NO;
         _iconBox.layer.cornerRadius = 10.0;
         _iconBox.userInteractionEnabled = NO;
 
         _iconView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"doc.text.fill"]];
-        _iconView.translatesAutoresizingMaskIntoConstraints = NO;
         _iconView.contentMode = UIViewContentModeScaleAspectFit;
         _iconView.userInteractionEnabled = NO;
         [_iconBox addSubview:_iconView];
 
         _titleLabel = [[UILabel alloc] init];
-        _titleLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _titleLabel.text = @"Xem đầy đủ mô tả clip";
         _titleLabel.font = [UIFont boldSystemFontOfSize:15.5];
         _titleLabel.textColor = [UIColor labelColor];
@@ -2764,7 +2743,6 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
         _titleLabel.userInteractionEnabled = NO;
 
         _subtitleLabel = [[UILabel alloc] init];
-        _subtitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
         _subtitleLabel.text = @"Nhấn để xổ toàn bộ thông tin miêu tả";
         _subtitleLabel.font = [UIFont systemFontOfSize:12.5];
         _subtitleLabel.textColor = [UIColor secondaryLabelColor];
@@ -2773,46 +2751,18 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
         _subtitleLabel.minimumScaleFactor = 0.85;
         _subtitleLabel.userInteractionEnabled = NO;
 
-        UIStackView *textStack = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel, _subtitleLabel]];
-        textStack.translatesAutoresizingMaskIntoConstraints = NO;
-        textStack.axis = UILayoutConstraintAxisVertical;
-        textStack.spacing = 2.0;
-        textStack.userInteractionEnabled = NO;
-
         _chevronView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.down.circle.fill"]];
-        _chevronView.translatesAutoresizingMaskIntoConstraints = NO;
         _chevronView.contentMode = UIViewContentModeScaleAspectFit;
         _chevronView.userInteractionEnabled = NO;
 
         [self addSubview:_iconBox];
-        [self addSubview:textStack];
+        [self addSubview:_titleLabel];
+        [self addSubview:_subtitleLabel];
         [self addSubview:_chevronView];
-
-        [NSLayoutConstraint activateConstraints:@[
-            [_iconBox.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
-            [_iconBox.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [_iconBox.widthAnchor constraintEqualToConstant:42.0],
-            [_iconBox.heightAnchor constraintEqualToConstant:42.0],
-
-            [_iconView.centerXAnchor constraintEqualToAnchor:_iconBox.centerXAnchor],
-            [_iconView.centerYAnchor constraintEqualToAnchor:_iconBox.centerYAnchor],
-            [_iconView.widthAnchor constraintEqualToConstant:22.0],
-            [_iconView.heightAnchor constraintEqualToConstant:22.0],
-
-            [textStack.leadingAnchor constraintEqualToAnchor:_iconBox.trailingAnchor constant:12.0],
-            [textStack.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [textStack.trailingAnchor constraintLessThanOrEqualToAnchor:_chevronView.leadingAnchor constant:-10.0],
-
-            [_chevronView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14.0],
-            [_chevronView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
-            [_chevronView.widthAnchor constraintEqualToConstant:26.0],
-            [_chevronView.heightAnchor constraintEqualToConstant:26.0],
-        ]];
 
         BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
         [self applyPalette:ViSubDescDefaultPalette(isDark) animated:NO];
 
-        // Dùng UITapGestureRecognizer để thắng các tap gesture của YouTube nhưng vẫn cho phép cuộn dọc bình thường
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTapGesture:)];
         tap.cancelsTouchesInView = YES;
         tap.delaysTouchesBegan = NO;
@@ -2821,6 +2771,30 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
         [self addGestureRecognizer:tap];
     }
     return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w < 60.0 || h < 24.0) return;
+
+    CGFloat iconSize = 42.0;
+    _iconBox.frame = CGRectMake(14.0, floor((h - iconSize) * 0.5), iconSize, iconSize);
+    _iconView.frame = CGRectMake((iconSize - 22.0) * 0.5, (iconSize - 22.0) * 0.5, 22.0, 22.0);
+
+    CGFloat chevSize = 26.0;
+    _chevronView.frame = CGRectMake(w - 14.0 - chevSize, floor((h - chevSize) * 0.5), chevSize, chevSize);
+
+    CGFloat textX = CGRectGetMaxX(_iconBox.frame) + 12.0;
+    CGFloat textMaxX = CGRectGetMinX(_chevronView.frame) - 10.0;
+    CGFloat textW = MAX(40.0, textMaxX - textX);
+    CGFloat titleH = 20.0;
+    CGFloat subH = 16.0;
+    CGFloat gap = 2.0;
+    CGFloat startY = floor((h - (titleH + gap + subH)) * 0.5);
+    _titleLabel.frame = CGRectMake(textX, startY, textW, titleH);
+    _subtitleLabel.frame = CGRectMake(textX, startY + titleH + gap, textW, subH);
 }
 
 - (void)applyPalette:(NSDictionary<NSString *, UIColor *> *)palette animated:(BOOL)animated {
@@ -2916,10 +2890,11 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
 
 @interface ViSubDescDropdownView : UIView
 @property (nonatomic, strong) UIView *topBar;
+@property (nonatomic, strong) UILabel *headerTitle;
 @property (nonatomic, strong) UIButton *btnCopy;
 @property (nonatomic, strong) UIButton *collapseBtn;
+@property (nonatomic, strong) UIView *divider;
 @property (nonatomic, strong) UITextView *textView;
-@property (nonatomic, strong) NSLayoutConstraint *heightConstraint;
 @property (nonatomic, copy) NSString *rawDescription;
 @property (nonatomic, copy) void (^onCollapse)(void);
 - (void)applyPalette:(NSDictionary<NSString *, UIColor *> *)palette animated:(BOOL)animated;
@@ -2931,18 +2906,17 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
-        self.translatesAutoresizingMaskIntoConstraints = NO;
+        self.translatesAutoresizingMaskIntoConstraints = YES;
+        self.autoresizingMask = UIViewAutoresizingNone;
         self.clipsToBounds = YES;
         self.userInteractionEnabled = YES;
 
         _topBar = [[UIView alloc] init];
-        _topBar.translatesAutoresizingMaskIntoConstraints = NO;
 
-        UILabel *headerTitle = [[UILabel alloc] init];
-        headerTitle.translatesAutoresizingMaskIntoConstraints = NO;
-        headerTitle.text = @"Mô tả đầy đủ";
-        headerTitle.font = [UIFont boldSystemFontOfSize:15.5];
-        headerTitle.textColor = [UIColor labelColor];
+        _headerTitle = [[UILabel alloc] init];
+        _headerTitle.text = @"Mô tả đầy đủ";
+        _headerTitle.font = [UIFont boldSystemFontOfSize:15.5];
+        _headerTitle.textColor = [UIColor labelColor];
 
         UIButtonConfiguration *copyCfg = [UIButtonConfiguration filledButtonConfiguration];
         copyCfg.title = @"Sao chép";
@@ -2957,7 +2931,6 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
             return m;
         };
         _btnCopy = [UIButton buttonWithConfiguration:copyCfg primaryAction:nil];
-        _btnCopy.translatesAutoresizingMaskIntoConstraints = NO;
         [_btnCopy addTarget:self action:@selector(handleCopy) forControlEvents:UIControlEventTouchUpInside];
 
         UIButtonConfiguration *collapseCfg = [UIButtonConfiguration filledButtonConfiguration];
@@ -2975,15 +2948,12 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
             return m;
         };
         _collapseBtn = [UIButton buttonWithConfiguration:collapseCfg primaryAction:nil];
-        _collapseBtn.translatesAutoresizingMaskIntoConstraints = NO;
         [_collapseBtn addTarget:self action:@selector(handleCollapse) forControlEvents:UIControlEventTouchUpInside];
 
-        UIView *divider = [[UIView alloc] init];
-        divider.translatesAutoresizingMaskIntoConstraints = NO;
-        divider.backgroundColor = [UIColor separatorColor];
+        _divider = [[UIView alloc] init];
+        _divider.backgroundColor = [UIColor separatorColor];
 
         _textView = [[UITextView alloc] init];
-        _textView.translatesAutoresizingMaskIntoConstraints = NO;
         _textView.backgroundColor = [UIColor clearColor];
         _textView.editable = NO;
         _textView.selectable = YES;
@@ -2995,46 +2965,46 @@ static NSDictionary<NSString *, UIColor *> *ViSubDescDefaultPalette(BOOL isDark)
         };
         _textView.textContainerInset = UIEdgeInsetsMake(14.0, 16.0, 42.0, 16.0);
 
-        [_topBar addSubview:headerTitle];
+        [_topBar addSubview:_headerTitle];
         [_topBar addSubview:_btnCopy];
         [_topBar addSubview:_collapseBtn];
-        [_topBar addSubview:divider];
+        [_topBar addSubview:_divider];
 
         [self addSubview:_topBar];
         [self addSubview:_textView];
-
-        [NSLayoutConstraint activateConstraints:@[
-            [_topBar.topAnchor constraintEqualToAnchor:self.topAnchor],
-            [_topBar.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-            [_topBar.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-            [_topBar.heightAnchor constraintEqualToConstant:52.0],
-
-            [headerTitle.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor constant:16.0],
-            [headerTitle.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
-
-            [_collapseBtn.trailingAnchor constraintEqualToAnchor:_topBar.trailingAnchor constant:-12.0],
-            [_collapseBtn.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
-
-            [_btnCopy.trailingAnchor constraintEqualToAnchor:_collapseBtn.leadingAnchor constant:-8.0],
-            [_btnCopy.centerYAnchor constraintEqualToAnchor:_topBar.centerYAnchor],
-
-            [headerTitle.trailingAnchor constraintLessThanOrEqualToAnchor:_btnCopy.leadingAnchor constant:-8.0],
-
-            [divider.leadingAnchor constraintEqualToAnchor:_topBar.leadingAnchor],
-            [divider.trailingAnchor constraintEqualToAnchor:_topBar.trailingAnchor],
-            [divider.bottomAnchor constraintEqualToAnchor:_topBar.bottomAnchor],
-            [divider.heightAnchor constraintEqualToConstant:(1.0 / [UIScreen mainScreen].scale)],
-
-            [_textView.topAnchor constraintEqualToAnchor:_topBar.bottomAnchor],
-            [_textView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-            [_textView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-            [_textView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
-        ]];
 
         BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
         [self applyPalette:ViSubDescDefaultPalette(isDark) animated:NO];
     }
     return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w < 60.0) return;
+
+    CGFloat barH = 52.0;
+    _topBar.frame = CGRectMake(0.0, 0.0, w, barH);
+
+    CGSize colSz = [_collapseBtn sizeThatFits:CGSizeMake(160.0, 36.0)];
+    CGFloat colW = MAX(76.0, colSz.width);
+    CGFloat colH = MAX(30.0, MIN(38.0, colSz.height));
+    _collapseBtn.frame = CGRectMake(w - 12.0 - colW, floor((barH - colH) * 0.5), colW, colH);
+
+    CGSize copySz = [_btnCopy sizeThatFits:CGSizeMake(160.0, 36.0)];
+    CGFloat copyW = MAX(80.0, copySz.width);
+    CGFloat copyH = MAX(30.0, MIN(38.0, copySz.height));
+    _btnCopy.frame = CGRectMake(CGRectGetMinX(_collapseBtn.frame) - 8.0 - copyW, floor((barH - copyH) * 0.5), copyW, copyH);
+
+    CGFloat titleW = MAX(40.0, CGRectGetMinX(_btnCopy.frame) - 8.0 - 16.0);
+    _headerTitle.frame = CGRectMake(16.0, floor((barH - 22.0) * 0.5), titleW, 22.0);
+
+    CGFloat px = 1.0 / MAX(1.0, [UIScreen mainScreen].scale);
+    _divider.frame = CGRectMake(0.0, barH - px, w, px);
+
+    _textView.frame = CGRectMake(0.0, barH, w, MAX(0.0, h - barH));
 }
 
 - (void)applyPalette:(NSDictionary<NSString *, UIColor *> *)palette animated:(BOOL)animated {
@@ -3206,20 +3176,23 @@ static void ViSubDescCollectLeafGroups(UIView *root,
                                        NSInteger *visitBudget) {
     if (!root || root == headerView || root.hidden || root.alpha < 0.01 || depth > 14 || !visitBudget || *visitBudget <= 0) return;
     if (root.tag == kViSubDescButtonTag || root.tag == kViSubDescDropdownTag) return;
+    if (shoppingLeaves.count >= 6 && descLeaves.count >= 6) return;
     (*visitBudget)--;
 
-    NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
-    if (ViSubDescIsShoppingText(norm)) {
-        [shoppingLeaves addObject:root];
-    }
-    if (ViSubDescIsDescText(norm, descPrefix1, descPrefix2)) {
-        [descLeaves addObject:root];
+    if (root.subviews.count <= 2) {
+        NSString *norm = ViSubDescNormalizeText(ViSubDescExtractNodeText(root));
+        if (shoppingLeaves.count < 6 && ViSubDescIsShoppingText(norm)) {
+            [shoppingLeaves addObject:root];
+        }
+        if (descLeaves.count < 6 && ViSubDescIsDescText(norm, descPrefix1, descPrefix2)) {
+            [descLeaves addObject:root];
+        }
     }
 
     NSArray<UIView *> *subviews = root.subviews;
     if (!subviews.count) return;
     for (UIView *sub in [subviews copy]) {
-        if (*visitBudget <= 0) break;
+        if (*visitBudget <= 0 || (shoppingLeaves.count >= 6 && descLeaves.count >= 6)) break;
         ViSubDescCollectLeafGroups(sub, headerView, descPrefix1, descPrefix2, shoppingLeaves, descLeaves, depth + 1, visitBudget);
     }
 }
@@ -3399,9 +3372,11 @@ static NSDictionary *ViSubDescLocateTargetPlacement(YTEngagementPanelView *panel
     return @{ @"host": tightSingle, @"isUnion": @NO };
 }
 
-static void ViSubDescCleanupStaleButtons(UIView *root, UIView *activeHost) {
-    if (!root) return;
+static void ViSubDescCleanupStaleButtons(UIView *root, UIView *activeHost, NSInteger depth, NSInteger *visitBudget) {
+    if (!root || depth > 12 || !visitBudget || *visitBudget <= 0) return;
+    (*visitBudget)--;
     for (UIView *sub in [root.subviews copy]) {
+        if (*visitBudget <= 0) break;
         if (sub.tag == kViSubDescButtonTag) {
             if (root != activeHost) {
                 [sub removeFromSuperview];
@@ -3409,7 +3384,7 @@ static void ViSubDescCleanupStaleButtons(UIView *root, UIView *activeHost) {
             continue;
         }
         if (sub.tag == kViSubDescDropdownTag) continue;
-        ViSubDescCleanupStaleButtons(sub, activeHost);
+        ViSubDescCleanupStaleButtons(sub, activeHost, depth + 1, visitBudget);
     }
 }
 
@@ -3428,8 +3403,10 @@ static void ViSubDescRestoreHiddenCards(YTEngagementPanelView *panel) {
     NSHashTable<UIView *> *table = objc_getAssociatedObject(panel, kViSubDescHiddenCardsKey);
     if (!table) return;
     for (UIView *v in [table allObjects]) {
-        v.hidden = NO;
-        v.alpha = 1.0;
+        if (fabs(v.alpha - 1.0) > 0.01) {
+            v.alpha = 1.0;
+        }
+        v.userInteractionEnabled = YES;
     }
     [table removeAllObjects];
 }
@@ -3463,10 +3440,13 @@ static void ViSubDescHideOriginalCard(UIView *cardToHide,
     // Không bao giờ ẩn nhầm nếu nút đang nằm bên trong view đó
     if (btnView && [btnView isDescendantOfView:cardToHide]) return;
 
+    // Dùng alpha = 0.0 + userInteractionEnabled = NO thay vì .hidden = YES để tránh ép Texture/Yoga re-layout
     NSHashTable<UIView *> *table = ViSubDescHiddenCardsTable(panel);
     [table addObject:cardToHide];
-    cardToHide.alpha = 0.0;
-    cardToHide.hidden = YES;
+    if (cardToHide.alpha > 0.01) {
+        cardToHide.alpha = 0.0;
+    }
+    cardToHide.userInteractionEnabled = NO;
 }
 #pragma mark - Clip Audio Volume Hooks (0% - 100% khi bật ViSub dubbing)
 
@@ -3813,13 +3793,14 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 - (void)viewDidLayoutSubviews {
     %orig;
+    if ([NSStringFromClass([self class]) containsString:@"Reel"]) return;
     BOOL subOn = ViSubBool(kPrefSubEnabled);
     BOOL dubOn = ViSubBool(kPrefDubEnabled);
     if (!subOn && !dubOn) return;
     YTPlayerViewController *activeVC = [ViSubManager shared].activePlayerVC;
     if (!activeVC || !activeVC.isViewLoaded || !activeVC.view.window) return;
-    UIView *cv = [self respondsToSelector:@selector(captionView)] ? [self captionView] : self.view;
-    if (!cv || !cv.window || ![cv isDescendantOfView:activeVC.view]) return;
+    UIView *cv = ([self respondsToSelector:@selector(captionView)] ? [self captionView] : nil) ?: (self.isViewLoaded ? self.view : nil);
+    if (!cv || !cv.window || cv.window != activeVC.view.window) return;
 
     // Ẩn ngay phụ đề gốc của YouTube nếu được bật (tránh nhấp nháy hoặc bị YouTube đặt lại alpha = 1.0)
     if (ViSubBool(kPrefHideNative)) {
@@ -3848,7 +3829,6 @@ static void ViSubUpdateShortsHeaderTransform(YTReelWatchHeaderView *header) {
 
 #pragma mark - Hook YTEngagementPanelView (Nút bấm tự đổi màu theo từng clip)
 
-static const void *kViSubDescDropdownTopConstraintKey = &kViSubDescDropdownTopConstraintKey;
 static const void *kViSubDescLastToggleTimeKey = &kViSubDescLastToggleTimeKey;
 
 static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
@@ -3864,34 +3844,6 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 }
 
 %hook YTEngagementPanelView
-
-// Ưu tiên nhận cảm ứng trực tiếp cho nút mô tả & khung xổ xuống (không để YouTube nuốt cảm ứng)
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    if (!self.hidden && self.alpha > 0.01 && [self visub_desc_isDescriptionPanel]) {
-        // 1) Khi khung mô tả đầy đủ đang mở -> ưu tiên dropdown
-        UIView *dropView = [self viewWithTag:kViSubDescDropdownTag];
-        if ([dropView isKindOfClass:[ViSubDescDropdownView class]] && !dropView.hidden && dropView.alpha > 0.05) {
-            CGPoint ptDrop = [self convertPoint:point toView:dropView];
-            if (CGRectContainsPoint(dropView.bounds, ptDrop)) {
-                UIView *hitDrop = [dropView hitTest:ptDrop withEvent:event];
-                return hitDrop ?: dropView;
-            }
-        }
-
-        // 2) Khi chạm vào vùng nút mô tả (bên dưới thanh tiêu đề "Nội dung mô tả") -> trả thẳng về nút
-        UIView *btnView = [self viewWithTag:kViSubDescButtonTag];
-        if ([btnView isKindOfClass:[ViSubDescButtonCard class]] && btnView.window && !btnView.hidden && btnView.alpha > 0.05) {
-            CGFloat minTouchY = ViSubDescHeaderBottomY(self);
-            if (point.y >= minTouchY && point.y <= self.bounds.size.height) {
-                CGPoint ptBtn = [self convertPoint:point toView:btnView];
-                if (CGRectContainsPoint(btnView.bounds, ptBtn)) {
-                    return btnView;
-                }
-            }
-        }
-    }
-    return %orig;
-}
 
 - (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
     %orig;
@@ -3925,31 +3877,25 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 
     CGFloat curW = self.bounds.size.width;
     NSNumber *lastWNum = objc_getAssociatedObject(self, kViSubDescLastWidthKey);
-    BOOL widthChanged = (!lastWNum || fabs(lastWNum.doubleValue - curW) > 2.0);
-    if (widthChanged) {
+    if (!lastWNum || fabs(lastWNum.doubleValue - curW) > 4.0) {
         objc_setAssociatedObject(self, kViSubDescLastWidthKey, @(curW), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(self, kViSubDescScanAttemptsKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (lastWNum) {
+            objc_setAssociatedObject(self, kViSubDescScanAttemptsKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            [self visub_desc_scheduleScan];
+        }
     }
 
-    NSInteger attempts = [objc_getAssociatedObject(self, kViSubDescScanAttemptsKey) integerValue];
-    UIView *existingBtn = [self viewWithTag:kViSubDescButtonTag];
-    NSDictionary *cachedPalette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
-    if (widthChanged || (!existingBtn && attempts < 8) || (existingBtn && !cachedPalette && attempts < 8)) {
-        [self visub_desc_scheduleScan];
-    }
-
-    // Cập nhật vị trí & chiều cao khung dropdown nếu xoay màn hình hoặc kéo panel
+    // Cập nhật vị trí & kích thước khung dropdown bằng frame thuần túy (không Auto Layout)
     ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
     BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
-    if ([dropdown isKindOfClass:[ViSubDescDropdownView class]] && isOpen && dropdown.heightConstraint) {
+    if ([dropdown isKindOfClass:[ViSubDescDropdownView class]] && isOpen && dropdown.superview == self) {
         CGFloat topY = ViSubDescHeaderBottomY(self);
-        NSLayoutConstraint *topConstraint = objc_getAssociatedObject(self, kViSubDescDropdownTopConstraintKey);
-        if (topConstraint && fabs(topConstraint.constant - topY) > 0.5) {
-            topConstraint.constant = topY;
-        }
         CGFloat targetDropH = MAX(180.0, self.bounds.size.height - topY);
-        if (fabs(dropdown.heightConstraint.constant - targetDropH) > 0.5) {
-            dropdown.heightConstraint.constant = targetDropH;
+        CGRect targetRect = CGRectMake(0.0, topY, curW, targetDropH);
+        if (fabs(dropdown.frame.origin.y - targetRect.origin.y) > 1.5 ||
+            fabs(dropdown.frame.size.width - targetRect.size.width) > 1.5 ||
+            fabs(dropdown.frame.size.height - targetRect.size.height) > 1.5) {
+            dropdown.frame = targetRect;
         }
     }
 }
@@ -3970,7 +3916,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 - (void)visub_desc_startScanTimer {
     [self visub_desc_stopScanTimer];
     __weak typeof(self) weakSelf = self;
-    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.90 repeats:YES block:^(NSTimer * _Nonnull t) {
+    NSTimer *timer = [NSTimer scheduledTimerWithTimeInterval:0.95 repeats:YES block:^(NSTimer * _Nonnull t) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s || !s.window || ![s visub_desc_isDescriptionPanel]) {
             [t invalidate];
@@ -3979,7 +3925,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
         NSInteger attempts = [objc_getAssociatedObject(s, kViSubDescScanAttemptsKey) integerValue];
         UIView *existingBtn = [s viewWithTag:kViSubDescButtonTag];
         NSDictionary *cachedPalette = objc_getAssociatedObject(s, kViSubDescCurrentPaletteKey);
-        if ((existingBtn && existingBtn.window == s.window && cachedPalette) || attempts >= 8) {
+        if ((existingBtn && existingBtn.window == s.window && cachedPalette) || attempts >= 5) {
             [t invalidate];
             objc_setAssociatedObject(s, kViSubDescScanTimerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
@@ -4003,7 +3949,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     if ([objc_getAssociatedObject(self, kViSubDescScanPendingKey) boolValue]) return;
     objc_setAssociatedObject(self, kViSubDescScanPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.42 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         objc_setAssociatedObject(s, kViSubDescScanPendingKey, @NO, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -4023,7 +3969,6 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     if (videoChanged) {
         [self visub_desc_hideDropdownAnimated:NO];
         ViSubDescRestoreHiddenCards(self);
-        // Đổi sang clip mới -> reset màu và bộ đếm để quét đúng clip mới
         objc_setAssociatedObject(self, kViSubDescSampledColorKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(self, kViSubDescCurrentPaletteKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(self, kViSubDescScanAttemptsKey, @(0), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -4033,7 +3978,6 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
         objc_setAssociatedObject(self, kViSubDescLastVideoIDKey, vid, OBJC_ASSOCIATION_COPY_NONATOMIC);
     }
 
-    // Nếu nút bấm & màu đã ổn định cho video hiện tại, bỏ qua quét nặng lặp lại
     UIView *existingBtn = [self viewWithTag:kViSubDescButtonTag];
     NSDictionary<NSString *, UIColor *> *cachedPalette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
     if (!videoChanged && [existingBtn isKindOfClass:[ViSubDescButtonCard class]] && existingBtn.window == self.window && cachedPalette) {
@@ -4042,7 +3986,7 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     }
 
     NSInteger attempts = [objc_getAssociatedObject(self, kViSubDescScanAttemptsKey) integerValue];
-    if (attempts >= 8) {
+    if (attempts >= 5) {
         [self visub_desc_stopScanTimer];
         return;
     }
@@ -4057,7 +4001,6 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
         hostView = placement[@"host"];
         isUnion = [placement[@"isUnion"] boolValue];
     } else {
-        // Khi thẻ gốc đã được ẩn ở lần quét trước, dùng lại đúng thẻ đó để giữ vị trí nút
         NSHashTable<UIView *> *table = objc_getAssociatedObject(self, kViSubDescHiddenCardsKey);
         for (UIView *v in [table allObjects]) {
             if (v.window == self.window && [v isDescendantOfView:self] && v.superview && v.bounds.size.height >= 44.0) {
@@ -4074,9 +4017,9 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     BOOL useFrameLayout = (sv != nil);
     UIView *activeHost = useFrameLayout ? sv : hostView;
 
-    ViSubDescCleanupStaleButtons(self, activeHost);
+    NSInteger cleanupBudget = 320;
+    ViSubDescCleanupStaleButtons(self, activeHost, 0, &cleanupBudget);
 
-    // Đảm bảo activeHost và toàn bộ view cha tới panel đều cho phép nhận cảm ứng
     UIView *cur = activeHost;
     while (cur && cur != self) {
         cur.userInteractionEnabled = YES;
@@ -4093,14 +4036,13 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
     BOOL isOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
     ViSubDescButtonCard *btn = (ViSubDescButtonCard *)[activeHost viewWithTag:kViSubDescButtonTag];
 
-    if (btn && (![btn isKindOfClass:[ViSubDescButtonCard class]] || btn.translatesAutoresizingMaskIntoConstraints != useFrameLayout)) {
+    if (btn && ![btn isKindOfClass:[ViSubDescButtonCard class]]) {
         [btn removeFromSuperview];
         btn = nil;
     }
 
     BOOL btnAlreadyExists = (btn != nil);
 
-    // Tự động lấy màu đồng bộ theo 3 ô thống kê của từng clip
     UIColor *sampledColor = ViSubDescSampleClipAmbientColor(self, hostView, btnAlreadyExists);
     BOOL isDark = (self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
     NSDictionary<NSString *, UIColor *> *palette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
@@ -4131,18 +4073,12 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
             [weakSelf visub_desc_toggleDropdown];
         };
         [activeHost addSubview:btn];
-
+        btn.translatesAutoresizingMaskIntoConstraints = YES;
         if (useFrameLayout) {
-            btn.translatesAutoresizingMaskIntoConstraints = YES;
             btn.autoresizingMask = UIViewAutoresizingNone;
         } else {
-            btn.translatesAutoresizingMaskIntoConstraints = NO;
-            [NSLayoutConstraint activateConstraints:@[
-                [btn.topAnchor constraintEqualToAnchor:activeHost.topAnchor],
-                [btn.bottomAnchor constraintEqualToAnchor:activeHost.bottomAnchor],
-                [btn.leadingAnchor constraintEqualToAnchor:activeHost.leadingAnchor],
-                [btn.trailingAnchor constraintEqualToAnchor:activeHost.trailingAnchor],
-            ]];
+            btn.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            btn.frame = activeHost.bounds;
         }
     } else if (activeHost.subviews.lastObject != btn) {
         [activeHost bringSubviewToFront:btn];
@@ -4172,7 +4108,6 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
             CGFloat targetY = CGRectGetMinY(baseRectInSV);
             CGFloat targetH = CGRectGetHeight(baseRectInSV);
 
-            // Giữ chiều cao cân đối với 3 ô thống kê xung quanh nếu thẻ gốc quá cao do padding thừa
             if (targetH > 110.0 && targetH < 180.0) {
                 CGFloat balancedH = MAX(statsH, 74.0);
                 targetY = CGRectGetMidY(baseRectInSV) - balancedH * 0.5;
@@ -4196,9 +4131,10 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
                 btn.frame = targetFrame;
             }
         }
+    } else if (!CGRectEqualToRect(btn.frame, activeHost.bounds)) {
+        btn.frame = activeHost.bounds;
     }
 
-    // Ẩn hoàn toàn ô mô tả lớn phía sau sau khi đã đặt nút xong lên UIScrollView
     if (useFrameLayout && !isUnion) {
         UIView *outerCard = savedHiddenCard ?: ViSubDescFindOriginalOuterCard(hostView, self, sv);
         ViSubDescHideOriginalCard(outerCard, self, btn);
@@ -4211,7 +4147,6 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 
 %new
 - (void)visub_desc_toggleDropdown {
-    // Chống double-tap ngoài ý muốn trong 0.25s
     NSTimeInterval now = CACurrentMediaTime();
     NSNumber *lastNum = objc_getAssociatedObject(self, kViSubDescLastToggleTimeKey);
     if (lastNum && (now - lastNum.doubleValue) < 0.25) return;
@@ -4229,11 +4164,12 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 - (void)visub_desc_showDropdown {
     NSDictionary<NSString *, NSString *> *info = ViSubDescFetchClipInfo(self);
     CGFloat topY = ViSubDescHeaderBottomY(self);
+    CGFloat panelW = self.bounds.size.width;
     CGFloat targetH = MAX(180.0, self.bounds.size.height - topY);
 
     ViSubDescDropdownView *dropdown = (ViSubDescDropdownView *)[self viewWithTag:kViSubDescDropdownTag];
     if (!dropdown) {
-        dropdown = [[ViSubDescDropdownView alloc] initWithFrame:CGRectZero];
+        dropdown = [[ViSubDescDropdownView alloc] initWithFrame:CGRectMake(0.0, topY, panelW, 0.0)];
         dropdown.tag = kViSubDescDropdownTag;
         dropdown.layer.zPosition = 2000.0;
         __weak typeof(self) weakSelf = self;
@@ -4241,21 +4177,8 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
             [weakSelf visub_desc_hideDropdownAnimated:YES];
         };
         [self addSubview:dropdown];
-
-        NSLayoutConstraint *topConstraint = [dropdown.topAnchor constraintEqualToAnchor:self.topAnchor constant:topY];
-        dropdown.heightConstraint = [dropdown.heightAnchor constraintEqualToConstant:0.0];
-        objc_setAssociatedObject(self, kViSubDescDropdownTopConstraintKey, topConstraint, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-        [NSLayoutConstraint activateConstraints:@[
-            topConstraint,
-            [dropdown.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
-            [dropdown.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
-            dropdown.heightConstraint,
-        ]];
-        [self layoutIfNeeded];
     } else {
-        NSLayoutConstraint *topConstraint = objc_getAssociatedObject(self, kViSubDescDropdownTopConstraintKey);
-        if (topConstraint) topConstraint.constant = topY;
+        dropdown.frame = CGRectMake(0.0, topY, panelW, dropdown.bounds.size.height);
     }
 
     NSDictionary<NSString *, UIColor *> *palette = objc_getAssociatedObject(self, kViSubDescCurrentPaletteKey);
@@ -4284,9 +4207,8 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
           initialSpringVelocity:0.3
                         options:UIViewAnimationOptionCurveEaseOut
                      animations:^{
-        dropdown.heightConstraint.constant = targetH;
+        dropdown.frame = CGRectMake(0.0, topY, panelW, targetH);
         dropdown.alpha = 1.0;
-        [self layoutIfNeeded];
     } completion:nil];
 }
 
@@ -4304,23 +4226,22 @@ static CGFloat ViSubDescHeaderBottomY(YTEngagementPanelView *panel) {
 
     if (!animated) {
         [dropdown removeFromSuperview];
-        objc_setAssociatedObject(self, kViSubDescDropdownTopConstraintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return;
     }
 
+    CGFloat topY = dropdown.frame.origin.y;
+    CGFloat w = self.bounds.size.width;
     [UIView animateWithDuration:0.22
                           delay:0.0
                         options:UIViewAnimationOptionCurveEaseIn
                      animations:^{
-        dropdown.heightConstraint.constant = 0.0;
+        dropdown.frame = CGRectMake(0.0, topY, w, 0.0);
         dropdown.alpha = 0.0;
-        [self layoutIfNeeded];
     } completion:^(BOOL finished) {
         (void)finished;
         BOOL stillOpen = [objc_getAssociatedObject(self, kViSubDescDropdownOpenKey) boolValue];
         if (!stillOpen) {
             [dropdown removeFromSuperview];
-            objc_setAssociatedObject(self, kViSubDescDropdownTopConstraintKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
     }];
 }
