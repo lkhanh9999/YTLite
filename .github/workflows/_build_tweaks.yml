@@ -306,10 +306,16 @@ jobs:
           cd DontEatMyContent
           if ! make clean package DEBUG=0 FINALPACKAGE=1 ADDITIONAL_CFLAGS="-fcommon"; then
             echo "Đang tải bản .deb DontEatMyContent chính thức..."
-            api_json=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/therealFoxster/DontEatMyContent/releases/latest || true)
-            deb_url=$(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
+            tok="${{ github.token }}"
+            if [ -n "$tok" ]; then
+              api_json=$(curl -fsSL -H "Authorization: Bearer $tok" https://api.github.com/repos/therealFoxster/DontEatMyContent/releases/latest 2>/dev/null || true)
+            else
+              api_json=""
+            fi
+            [ -n "$api_json" ] || api_json=$(curl -fsSL https://api.github.com/repos/therealFoxster/DontEatMyContent/releases/latest 2>/dev/null || true)
+            deb_url=$(printf '%s' "$api_json" | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
             if [ -z "$deb_url" ]; then
-              deb_url=$(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | head -n 1 || true)
+              deb_url=$(printf '%s' "$api_json" | grep -oE 'https://[^"]+\.deb' | head -n 1 || true)
             fi
             curl -fsSL --retry 3 -L -o ../demc.deb "$deb_url"
           else
@@ -322,10 +328,16 @@ jobs:
           cd YTPlaybackFix
           if ! make clean package DEBUG=0 FINALPACKAGE=1; then
             echo "Đang tải bản .deb YTPlaybackFix chính thức..."
-            api_json=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/Mark02-2012/YTPlaybackFix/releases/latest || true)
-            deb_url=$(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
+            tok="${{ github.token }}"
+            if [ -n "$tok" ]; then
+              api_json=$(curl -fsSL -H "Authorization: Bearer $tok" https://api.github.com/repos/Mark02-2012/YTPlaybackFix/releases/latest 2>/dev/null || true)
+            else
+              api_json=""
+            fi
+            [ -n "$api_json" ] || api_json=$(curl -fsSL https://api.github.com/repos/Mark02-2012/YTPlaybackFix/releases/latest 2>/dev/null || true)
+            deb_url=$(printf '%s' "$api_json" | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' | head -n 1 || true)
             if [ -z "$deb_url" ]; then
-              deb_url=$(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | head -n 1 || true)
+              deb_url=$(printf '%s' "$api_json" | grep -oE 'https://[^"]+\.deb' | head -n 1 || true)
             fi
             curl -fsSL --retry 3 -L -o ../ytplaybackfix.deb "$deb_url"
           else

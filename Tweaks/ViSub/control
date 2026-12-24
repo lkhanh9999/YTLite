@@ -1,0 +1,9 @@
+Package: com.visub.tweak
+Name: ViSub
+Version: 1.0.1
+Architecture: iphoneos-arm
+Description: Phu de & long tieng Tieng Viet cho YouTube
+Maintainer: ViSub
+Author: ViSub
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000)
