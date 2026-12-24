@@ -115,57 +115,72 @@ jobs:
         run: |
           raw_ver=$(printf '%s' "${{ inputs.tweak_version }}" | tr -d '[:space:]')
           ver="${raw_ver#v}"
-          auth_header="Authorization: Bearer ${{ github.token }}"
+          tok="${{ github.token }}"
 
-          candidates=()
+          fetch_api() {
+            url="$1"
+            if [ -n "$tok" ]; then
+              out=$(curl -fsSL -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" "$url" 2>/dev/null || true)
+              if [ -n "$out" ]; then
+                printf '%s' "$out"
+                return 0
+              fi
+            fi
+            curl -fsSL -H "Accept: application/vnd.github+json" "$url" 2>/dev/null || true
+          }
+
+          urls_file="/tmp/ytplus_urls.txt"
+          : > "$urls_file"
+
           api_json=""
           if [ "$ver" = "latest" ]; then
-            api_json=$(curl -fsSL -H "$auth_header" "https://api.github.com/repos/dayanch96/YTLite/releases/latest" || true)
+            api_json=$(fetch_api "https://api.github.com/repos/dayanch96/YTLite/releases/latest")
           else
             for api_url in \
               "https://api.github.com/repos/dayanch96/YTLite/releases/tags/v${ver}" \
               "https://api.github.com/repos/dayanch96/YTLite/releases/tags/${ver}"; do
-              api_json=$(curl -fsSL -H "$auth_header" "$api_url" || true)
-              if [ -n "$api_json" ] && echo "$api_json" | grep -q '\.deb'; then
+              api_json=$(fetch_api "$api_url")
+              if printf '%s' "$api_json" | grep -q '\.deb'; then
                 break
               fi
+              api_json=""
             done
           fi
 
           if [ -n "$api_json" ]; then
-            while IFS= read -r u; do
-              [ -n "$u" ] && candidates+=("$u")
-            done < <(echo "$api_json" | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' || true)
-            while IFS= read -r u; do
-              [ -n "$u" ] && candidates+=("$u")
-            done < <(echo "$api_json" | grep -oE 'https://[^"]+\.deb' || true)
+            printf '%s' "$api_json" | grep -oE 'https://[^"]+\.deb' | grep -E 'iphoneos-arm\.deb' >> "$urls_file" || true
+            printf '%s' "$api_json" | grep -oE 'https://[^"]+\.deb' >> "$urls_file" || true
           fi
 
           if [ "$ver" != "latest" ]; then
-            candidates+=(
-              "https://github.com/dayanch96/YTLite/releases/download/v${ver}/com.dvntm.ytlite_${ver}_iphoneos-arm.deb"
-              "https://github.com/dayanch96/YTLite/releases/download/v${ver}/com.dvntm.ytlite_${ver}_iphoneos-arm64.deb"
-              "https://github.com/dayanch96/YTLite/releases/download/${ver}/com.dvntm.ytlite_${ver}_iphoneos-arm.deb"
-              "https://github.com/dayanch96/YTLite/releases/download/${ver}/com.dvntm.ytlite_${ver}_iphoneos-arm64.deb"
-            )
+            printf '%s\n' \
+              "https://github.com/dayanch96/YTLite/releases/download/v${ver}/com.dvntm.ytlite_${ver}_iphoneos-arm.deb" \
+              "https://github.com/dayanch96/YTLite/releases/download/v${ver}/com.dvntm.ytlite_${ver}_iphoneos-arm64.deb" \
+              "https://github.com/dayanch96/YTLite/releases/download/${ver}/com.dvntm.ytlite_${ver}_iphoneos-arm.deb" \
+              "https://github.com/dayanch96/YTLite/releases/download/${ver}/com.dvntm.ytlite_${ver}_iphoneos-arm64.deb" \
+              >> "$urls_file"
           fi
 
           downloaded=0
-          for deb_url in "${candidates[@]}"; do
+          while IFS= read -r deb_url; do
+            [ -n "$deb_url" ] || continue
             echo "Trying ytplus from: $deb_url"
-            if curl -fsSL --retry 3 --retry-delay 2 -L -o ytplus.deb "$deb_url"; then
-              file_type=$(file --mime-type -b ytplus.deb || true)
+            rm -f ytplus.deb
+            if curl -fsSL --retry 3 --retry-delay 2 -L -A "curl/8.5.0" -o ytplus.deb "$deb_url" || wget -q --tries=3 -O ytplus.deb "$deb_url"; then
+              file_type=$(file --mime-type -b ytplus.deb 2>/dev/null || true)
               if [ "$file_type" = "application/vnd.debian.binary-package" ] || dpkg-deb -I ytplus.deb >/dev/null 2>&1; then
                 echo "Downloaded valid ytplus.deb ($file_type)"
                 downloaded=1
                 break
               fi
               echo "Invalid file type ($file_type) from $deb_url, trying next..."
+            else
+              echo "Download failed from $deb_url, trying next..."
             fi
-          done
+          done < "$urls_file"
 
           if [ "$downloaded" -ne 1 ]; then
-            echo "::error::Không tải được file .deb hợp lệ cho YouTube Plus phiên bản '${raw_ver}'. Hãy kiểm tra tên phiên bản (vd: 5.2b4 hoặc 6.0.3) hoặc truyền link trực tiếp qua tweak_url."
+            echo "::error::Không tải được file .deb hợp lệ cho YouTube Plus phiên bản '${raw_ver}'. Hãy kiểm tra giá trị tweak_version (mặc định: 5.2b4) hoặc nhập link trực tiếp vào tweak_url."
             exit 1
           fi
 
